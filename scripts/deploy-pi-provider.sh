@@ -26,7 +26,7 @@ NODE_NAME="대한민국 · P2P 노드"
 REGION="KR"
 BROKER_URL="nats://10.77.0.1:4222"
 DISCOVERY_URL="http://10.77.0.1:8050/api/v3"
-MYST_VERSION="${MYST_VERSION:-1.33.0}"
+MYST_VERSION="${MYST_VERSION:-1.43.0}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -61,11 +61,20 @@ case "${RAW_ARCH}" in
 esac
 
 if ! command -v myst >/dev/null 2>&1; then
-  TMP_TAR="/tmp/myst_${MYST_ARCH}.tar.gz"
-  curl -fsSL "https://github.com/mysteriumnetwork/node/releases/download/${MYST_VERSION}/myst_linux_${MYST_ARCH}.tar.gz" -o "${TMP_TAR}"
-  tar -xzf "${TMP_TAR}" -C /usr/local/bin myst
-  chmod 755 /usr/local/bin/myst
-  rm -f "${TMP_TAR}"
+  TMP_DIR="$(mktemp -d)"
+  TMP_DEB="${TMP_DIR}/myst_${MYST_ARCH}.deb"
+  DEB_URL="https://github.com/mysteriumnetwork/node/releases/download/${MYST_VERSION}/myst_linux_${MYST_ARCH}.deb"
+  echo "  -> 다운로드: ${DEB_URL}"
+  curl -fsSL "${DEB_URL}" -o "${TMP_DEB}"
+  dpkg-deb -x "${TMP_DEB}" "${TMP_DIR}/extracted"
+  MYST_BIN_FOUND="$(find "${TMP_DIR}/extracted" -type f -name myst | head -n 1)"
+  if [[ -z "${MYST_BIN_FOUND}" ]]; then
+    echo "오류: 다운로드한 패키지에서 myst 바이너리를 찾지 못했습니다." >&2
+    rm -rf "${TMP_DIR}"
+    exit 1
+  fi
+  install -m 0755 "${MYST_BIN_FOUND}" /usr/local/bin/myst
+  rm -rf "${TMP_DIR}"
 fi
 
 echo "[2/4] 3004-VPN Python 라이브러리 및 환경 설정 배포..."

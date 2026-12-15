@@ -252,6 +252,137 @@ class TestControlPlaneAPI(unittest.TestCase):
             self.assertEqual(blocked.status_code, 429)
             self.assertIn("retry-after", blocked.headers)
 
+    def test_dvpn_billing_self_dealing_stop_and_heartbeat_filtering(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            wg_conf = root / "wg0.conf"
+            wg_conf.write_text("[Interface]\nAddress = 10.77.0.1/24\nListenPort = 51820\nPrivateKey = K\n", encoding="utf-8")
+            app = create_app(data_dir=root / "data", wg_conf_path=wg_conf)
+            client = TestClient(app)
+
+            # 1. Bootstrap provider (admin) & invite consumer -> both receive 1,000 seed points
+            boot = client.post("/api/v1/auth/bootstrap", json={"username": "provider1", "password": "StrongPass123"})
+            self.assertEqual(boot.status_code, 200)
+            self.assertEqual(boot.json()["user"]["points"], 1000.0)
+            prov_id = boot.json()["user"]["id"]
+            prov_hdr = {"Authorization": f"Bearer {boot.json()['access_token']}"}
+
+            inv = client.post("/api/v1/admin/invites", headers=prov_hdr, json={"memo": "consumer", "max_uses": 1})
+            reg = client.post(
+                "/api/v1/auth/register",
+                json={"username": "consumer1", "password": "StrongPass123", "invite_code": inv.json()["code"]},
+            )
+            self.assertEqual(reg.status_code, 200)
+            self.assertEqual(reg.json()["user"]["points"], 1000.0)
+            cons_id = reg.json()["user"]["id"]
+            cons_hdr = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+            # 2. Healthy P2P heartbeat appears in /api/v1/nodes; high-RTT (>200ms) node is filtered out
+            hb_ok = client.post(
+                "/nodes/heartbeat",
+                headers=prov_hdr,
+                json={
+                    "node_id": "p2p-kr-home",
+                    "name": "KR · P2P Home",
+                    "region": "KR",
+                    "myst_identity": "0x1111111111111111111111111111111111111111",
+                    "rtt_ms": 24.5,
+                    "bandwidth_up_mbps": 95.0,
+                    "bandwidth_down_mbps": 120.0,
+                    "packet_loss_pct": 0.1,
+                },
+            )
+            self.assertEqual(hb_ok.status_code, 200)
+            self.assertTrue(hb_ok.json()["healthy"])
+
+            hb_bad = client.post(
+                "/nodes/heartbeat",
+                headers=prov_hdr,
+                json={
+                    "node_id": "p2p-bad-wifi",
+                    "name": "KR · Unstable WiFi",
+                    "region": "KR",
+                    "myst_identity": "0x2222222222222222222222222222222222222222",
+                    "rtt_ms": 265.0,
+                    "packet_loss_pct": 0.5,
+                },
+            )
+            self.assertEqual(hb_bad.status_code, 200)
+            self.assertFalse(hb_bad.json()["healthy"])
+            self.assertEqual(hb_bad.json()["filtered_reason"], "high_rtt")
+
+            visible_ids = [n["id"] for n in client.get("/api/v1/nodes", headers=cons_hdr).json()]
+            self.assertIn("p2p-kr-home", visible_ids)
+            self.assertNotIn("p2p-bad-wifi", visible_ids)
+
+            # Stale heartbeat (>30s ago) is also filtered out automatically
+            with app.state.db.conn() as c:
+                c.execute("UPDATE nodes SET last_heartbeat_at = last_heartbeat_at - 45 WHERE id = 'p2p-kr-home'")
+            stale_ids = [n["id"] for n in client.get("/api/v1/nodes", headers=cons_hdr).json()]
+            self.assertNotIn("p2p-kr-home", stale_ids)
+
+            # 3. Atomic billing settlement: 100 MB (10 points at 10MB/pt) transferred consumer -> provider
+            settle1 = client.post(
+                "/billing/settle",
+                headers=prov_hdr,
+                json={
+                    "session_id": "sess-001",
+                    "consumer_user_id": cons_id,
+                    "node_id": "p2p-kr-home",
+                    "bytes_sent_delta": 40 * 1024 * 1024,
+                    "bytes_received_delta": 60 * 1024 * 1024,
+                },
+            )
+            self.assertEqual(settle1.status_code, 200)
+            s1 = settle1.json()
+            self.assertEqual(s1["action"], "CONTINUE")
+            self.assertEqual(s1["points_transferred"], 10.0)
+            self.assertEqual(s1["consumer_points"], 990.0)
+            self.assertEqual(s1["provider_points"], 1010.0)
+            self.assertFalse(s1["self_dealing_blocked"])
+
+            # 4. Anti-abuse self-dealing: same user_id on both ends -> 0 points delta
+            self_deal = client.post(
+                "/billing/settle",
+                headers=prov_hdr,
+                json={
+                    "session_id": "sess-self",
+                    "consumer_user_id": prov_id,
+                    "node_id": "p2p-kr-home",
+                    "bytes_sent_delta": 500 * 1024 * 1024,
+                    "bytes_received_delta": 500 * 1024 * 1024,
+                },
+            )
+            self.assertEqual(self_deal.status_code, 200)
+            sd = self_deal.json()
+            self.assertEqual(sd["action"], "CONTINUE")
+            self.assertEqual(sd["points_transferred"], 0.0)
+            self.assertTrue(sd["self_dealing_blocked"])
+            self.assertEqual(sd["provider_points"], 1010.0)
+
+            # 5. Insufficient points -> STOP action returned so Provider terminates session
+            exhaust = client.post(
+                "/billing/settle",
+                headers=prov_hdr,
+                json={
+                    "session_id": "sess-001",
+                    "consumer_user_id": cons_id,
+                    "node_id": "p2p-kr-home",
+                    "bytes_sent_delta": 0,
+                    "bytes_received_delta": 20000 * 1024 * 1024,
+                },
+            )
+            self.assertEqual(exhaust.status_code, 200)
+            ex = exhaust.json()
+            self.assertEqual(ex["action"], "STOP")
+            self.assertEqual(ex["reason"], "insufficient_points")
+            self.assertEqual(ex["consumer_points"], 0.0)
+
+            # 6. /api/v1/points/me returns updated balance and full ledger audit trail
+            summary = client.get("/api/v1/points/me", headers=cons_hdr).json()
+            self.assertEqual(summary["points"], 0.0)
+            self.assertGreaterEqual(len(summary["ledger"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

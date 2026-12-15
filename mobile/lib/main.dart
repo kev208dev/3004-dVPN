@@ -994,6 +994,7 @@ class _MainWorkspaceState extends State<MainWorkspace> {
   final Map<String, int?> _pings = {};
   List<Map<String, dynamic>> _myDevices = [];
   bool _loadingMyDevices = false;
+  PointsSummary? _pointsSummary;
 
   bool _isConnected = false;
   bool _isBusy = false;
@@ -1037,12 +1038,137 @@ class _MainWorkspaceState extends State<MainWorkspace> {
   Future<void> _initData() async {
     await _loadNodes();
     await _loadMyDevices();
+    await _loadPoints();
     final already = await widget.vpnEngine.checkConnected();
     if (mounted) setState(() => _isConnected = already);
     await _refreshIp();
     if (!already && widget.autoReconnect && _selectedNode != null) {
       await _connect();
     }
+  }
+
+  Future<void> _loadPoints() async {
+    try {
+      final summary = await widget.api.getPointsSummary(limit: 25);
+      if (mounted) setState(() => _pointsSummary = summary);
+    } catch (_) {
+      // Older backend without /points/me stays graceful
+    }
+  }
+
+  void _showPointsSheet() {
+    _loadPoints();
+    final balance = _pointsSummary?.points ?? widget.user.points;
+    final ledger = _pointsSummary?.ledger ?? const <PointLedgerItem>[];
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF14141C),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+        side: BorderSide(color: _borderStrong),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      '기여도 포인트 원장',
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                    ),
+                    Text(
+                      '${balance.toStringAsFixed(1)} P',
+                      style: _monoStyle.copyWith(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: const Color(0xFFE9D5FF),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '모바일은 소비자(Consumer) 전용 · 1 GB당 ${(_pointsSummary?.pointsPerGb ?? 100).toStringAsFixed(0)} P 정산',
+                  style: const TextStyle(fontSize: 11.5, color: _textMuted),
+                ),
+                const SizedBox(height: 12),
+                if (ledger.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 20),
+                    child: Center(
+                      child: Text(
+                        '정산 내역이 없습니다.',
+                        style: TextStyle(fontSize: 12.5, color: _textMuted),
+                      ),
+                    ),
+                  )
+                else
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 240),
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: ledger.length,
+                      separatorBuilder: (_, _) => const SizedBox(height: 6),
+                      itemBuilder: (_, idx) {
+                        final item = ledger[idx];
+                        final pos = item.deltaPoints > 0;
+                        final zero = item.deltaPoints == 0;
+                        final label = switch (item.entryType) {
+                          'seed' => '초기 가입 보너스',
+                          'earn' => '노드 공유 적립',
+                          'spend' => 'P2P 트래픽 차감',
+                          _ => '본인 기기 간 연결 (0 P)',
+                        };
+                        return Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                          decoration: BoxDecoration(
+                            color: const Color(0x08FFFFFF),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: _borderSubtle),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(label, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                                    if (item.deltaBytes > 0)
+                                      Text(
+                                        '${(item.deltaBytes / (1024 * 1024)).toStringAsFixed(2)} MB',
+                                        style: _monoStyle.copyWith(fontSize: 10.5, color: _textMuted),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              Text(
+                                '${pos ? '+' : ''}${item.deltaPoints.toStringAsFixed(2)} P',
+                                style: _monoStyle.copyWith(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: zero
+                                      ? _textMuted
+                                      : (pos ? _accentGreen : const Color(0xFFF87171)),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   Future<void> _loadNodes() async {
@@ -1104,6 +1230,9 @@ class _MainWorkspaceState extends State<MainWorkspace> {
 
     if (!_isConnected || _connectedSince == null) return;
     setState(() => _uptime = DateTime.now().difference(_connectedSince!));
+    if (_tickSeq % 15 == 0) {
+      unawaited(_loadPoints());
+    }
     if (widget.user.isAdmin && _session != null && _uptime.inSeconds % 3 == 0) {
       try {
         final ov = await widget.api.getAdminOverview();
@@ -1257,6 +1386,40 @@ class _MainWorkspaceState extends State<MainWorkspace> {
                         ),
                       ),
                       const Spacer(),
+                      GestureDetector(
+                        onTap: _showPointsSheet,
+                        child: Container(
+                          margin: const EdgeInsets.only(right: 8),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                          decoration: BoxDecoration(
+                            color: const Color(0x22AD6DFF),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(color: const Color(0x55AD6DFF)),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: const BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: Color(0xFFC084FC),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                '${(_pointsSummary?.points ?? widget.user.points).toStringAsFixed(1)} P',
+                                style: _monoStyle.copyWith(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: const Color(0xFFF3E8FF),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                       PopupMenuButton<String>(
                         color: const Color(0xFF16161C),
                         shape: RoundedRectangleBorder(
@@ -1724,7 +1887,10 @@ class _MainWorkspaceState extends State<MainWorkspace> {
         const SizedBox(height: 8),
         ..._nodes.map((n) {
           final sel = _selectedNode?.id == n.id;
-          final ms = _pings[n.id];
+          final ms = n.isP2p && n.rttMs != null ? n.rttMs!.round() : _pings[n.id];
+          final subtitle = n.isP2p && n.bandwidthDownMbps != null
+              ? '↓ ${n.bandwidthDownMbps!.toStringAsFixed(0)} Mbps · ↑ ${(n.bandwidthUpMbps ?? 0).toStringAsFixed(0)} Mbps'
+              : n.endpoint;
           return GestureDetector(
             onTap: () async {
               setState(() {
@@ -1751,11 +1917,48 @@ class _MainWorkspaceState extends State<MainWorkspace> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(n.name, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
-                        Text(n.endpoint, style: _monoStyle.copyWith(fontSize: 11, color: _textMuted)),
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                n.name,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: n.isP2p
+                                    ? const Color(0x28AD6DFF)
+                                    : const Color(0x2038BDF8),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                  color: n.isP2p
+                                      ? const Color(0x66AD6DFF)
+                                      : const Color(0x5538BDF8),
+                                ),
+                              ),
+                              child: Text(
+                                n.isP2p ? 'P2P Node' : 'Cloud Gateway',
+                                style: TextStyle(
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: n.isP2p
+                                      ? const Color(0xFFE9D5FF)
+                                      : const Color(0xFFBAE6FD),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Text(subtitle, style: _monoStyle.copyWith(fontSize: 11, color: _textMuted)),
                       ],
                     ),
                   ),
+                  const SizedBox(width: 8),
                   Text(
                     ms != null ? '$ms ms' : '—',
                     style: _monoStyle.copyWith(fontSize: 12, color: _textSecondary),

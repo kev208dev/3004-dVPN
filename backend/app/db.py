@@ -24,14 +24,32 @@ class ControlPlaneDB:
 
     @contextmanager
     def conn(self) -> Iterator[sqlite3.Connection]:
-        c = sqlite3.connect(self.db_path)
+        c = sqlite3.connect(self.db_path, timeout=10.0)
         c.row_factory = sqlite3.Row
         c.execute("PRAGMA foreign_keys = ON")
+        c.execute("PRAGMA busy_timeout = 5000")
         try:
             yield c
             c.commit()
         except Exception:
             c.rollback()
+            raise
+        finally:
+            c.close()
+
+    @contextmanager
+    def immediate_conn(self) -> Iterator[sqlite3.Connection]:
+        """Acquire a serialized SQLite write lock (BEGIN IMMEDIATE) for atomic point settlement."""
+        c = sqlite3.connect(self.db_path, timeout=10.0, isolation_level=None)
+        c.row_factory = sqlite3.Row
+        c.execute("PRAGMA foreign_keys = ON")
+        c.execute("PRAGMA busy_timeout = 5000")
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            yield c
+            c.execute("COMMIT")
+        except Exception:
+            c.execute("ROLLBACK")
             raise
         finally:
             c.close()
@@ -47,6 +65,7 @@ class ControlPlaneDB:
                     role TEXT NOT NULL DEFAULT 'member',
                     enabled INTEGER NOT NULL DEFAULT 1,
                     token_version INTEGER NOT NULL DEFAULT 1,
+                    points REAL NOT NULL DEFAULT 1000.0,
                     created_at TEXT NOT NULL
                 );
 
@@ -73,6 +92,14 @@ class ControlPlaneDB:
                     agent_url TEXT NOT NULL DEFAULT '',
                     agent_secret TEXT NOT NULL DEFAULT '',
                     enabled INTEGER NOT NULL DEFAULT 1,
+                    node_type TEXT NOT NULL DEFAULT 'wireguard',
+                    provider_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                    myst_identity TEXT NOT NULL DEFAULT '',
+                    rtt_ms REAL,
+                    bandwidth_up_mbps REAL,
+                    bandwidth_down_mbps REAL,
+                    packet_loss_pct REAL NOT NULL DEFAULT 0.0,
+                    last_heartbeat_at REAL,
                     created_at TEXT NOT NULL
                 );
 
@@ -93,15 +120,53 @@ class ControlPlaneDB:
                     UNIQUE(user_id, node_id, device_uid),
                     UNIQUE(node_id, assigned_ip)
                 );
+
+                CREATE TABLE IF NOT EXISTS point_ledger (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL DEFAULT '',
+                    consumer_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                    provider_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                    node_id TEXT NOT NULL DEFAULT '',
+                    bytes_delta INTEGER NOT NULL DEFAULT 0,
+                    points_delta REAL NOT NULL DEFAULT 0.0,
+                    reason TEXT NOT NULL DEFAULT 'traffic_settle',
+                    is_self_dealing INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_point_ledger_consumer
+                    ON point_ledger(consumer_user_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_point_ledger_provider
+                    ON point_ledger(provider_user_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_point_ledger_session
+                    ON point_ledger(session_id);
                 """
             )
-            # Seamless migration for existing installations created before token_version / preshared_key
+            # Seamless migrations for existing SQLite databases
             user_cols = {row["name"] for row in c.execute("PRAGMA table_info(users)")}
             if "token_version" not in user_cols:
                 c.execute("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1")
+            if "points" not in user_cols:
+                c.execute("ALTER TABLE users ADD COLUMN points REAL NOT NULL DEFAULT 1000.0")
+
             dev_cols = {row["name"] for row in c.execute("PRAGMA table_info(devices)")}
             if "preshared_key" not in dev_cols:
                 c.execute("ALTER TABLE devices ADD COLUMN preshared_key TEXT NOT NULL DEFAULT ''")
+
+            node_cols = {row["name"] for row in c.execute("PRAGMA table_info(nodes)")}
+            node_migrations = [
+                ("node_type", "TEXT NOT NULL DEFAULT 'wireguard'"),
+                ("provider_user_id", "INTEGER REFERENCES users(id) ON DELETE SET NULL"),
+                ("myst_identity", "TEXT NOT NULL DEFAULT ''"),
+                ("rtt_ms", "REAL"),
+                ("bandwidth_up_mbps", "REAL"),
+                ("bandwidth_down_mbps", "REAL"),
+                ("packet_loss_pct", "REAL NOT NULL DEFAULT 0.0"),
+                ("last_heartbeat_at", "REAL"),
+            ]
+            for col_name, col_def in node_migrations:
+                if col_name not in node_cols:
+                    c.execute(f"ALTER TABLE nodes ADD COLUMN {col_name} {col_def}")
 
     def _seed_local_node(self) -> None:
         node_cfg_path = Path(os.environ.get("VPN3004_NODE_JSON", "/opt/3004-vpn/node.json"))

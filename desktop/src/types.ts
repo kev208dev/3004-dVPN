@@ -3,7 +3,39 @@ export interface UserProfile {
   username: string;
   role: 'admin' | 'member';
   enabled: boolean;
+  points?: number;
   created_at: string;
+}
+
+export interface PointLedgerItem {
+  id: number;
+  session_id: string | null;
+  entry_type: 'seed' | 'earn' | 'spend' | 'self_transfer' | string;
+  delta_points: number;
+  balance_after: number;
+  delta_bytes: number;
+  counterparty_user_id: number | null;
+  memo: string;
+  created_at: string;
+}
+
+export interface PointsSummary {
+  user_id: number;
+  username: string;
+  points: number;
+  points_per_gb: number;
+  ledger: PointLedgerItem[];
+}
+
+export interface ProviderRuntimeState {
+  active: boolean;
+  starting: boolean;
+  firewallActive: boolean;
+  mystIdentity: string | null;
+  activeSessions: number;
+  sharedBytes: number;
+  earnedPoints: number;
+  lastError: string | null;
 }
 
 export interface VpnNode {
@@ -17,6 +49,15 @@ export interface VpnNode {
   subnet: string;
   is_local: boolean;
   enabled: boolean;
+  node_type?: 'cloud_gateway' | 'p2p_provider' | string;
+  provider_user_id?: number | null;
+  myst_identity?: string | null;
+  rtt_ms?: number | null;
+  bandwidth_up_mbps?: number | null;
+  bandwidth_down_mbps?: number | null;
+  packet_loss_pct?: number | null;
+  last_heartbeat_at?: string | null;
+  healthy?: boolean;
 }
 
 export interface ConnectSession {
@@ -175,9 +216,24 @@ declare global {
       getRelayState: () => Promise<OnboardingTunnelState>;
       startRelay: () => Promise<OnboardingTunnelState>;
       stopRelay: () => Promise<OnboardingTunnelState>;
+      getProviderState: () => Promise<ProviderRuntimeState>;
+      startProviderMode: (payload: {
+        apiUrl: string;
+        token: string;
+        nodeId?: string;
+        nodeName?: string;
+      }) => Promise<ProviderRuntimeState>;
+      stopProviderMode: () => Promise<ProviderRuntimeState>;
+      connectMystP2P: (payload: {
+        providerId: string;
+        nodeName: string;
+        consumerId?: string;
+      }) => Promise<TunnelRuntimeState>;
+      disconnectMystP2P: () => Promise<TunnelRuntimeState>;
       onStateChange: (cb: (state: TunnelRuntimeState) => void) => () => void;
       onUpdateStateChange: (cb: (state: AppUpdateState) => void) => () => void;
       onRelayStateChange: (cb: (state: OnboardingTunnelState) => void) => () => void;
+      onProviderStateChange: (cb: (state: ProviderRuntimeState) => void) => () => void;
       onTrayQuickConnect: (cb: () => void) => () => void;
     };
   }

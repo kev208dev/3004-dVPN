@@ -8,11 +8,38 @@ import 'package:wireguard_flutter/wireguard_flutter.dart';
 
 import '../models/vpn_models.dart';
 
+/// Optional bridge for native Mysterium (`myst`) mobile SDK.
+/// When not bundled, [MobileVpnEngine] falls back to standard WireGuard tunnel profiles.
+abstract class MystMobileBridge {
+  bool get isSupported;
+  Future<void> connectP2P({required String providerIdentity});
+  Future<void> disconnectP2P();
+}
+
+class _FallbackMystMobileBridge implements MystMobileBridge {
+  const _FallbackMystMobileBridge();
+
+  @override
+  bool get isSupported => false;
+
+  @override
+  Future<void> connectP2P({required String providerIdentity}) async {
+    throw UnsupportedError('모바일 네이티브 myst SDK가 아직 탑재되지 않았습니다.');
+  }
+
+  @override
+  Future<void> disconnectP2P() async {}
+}
+
 class MobileVpnEngine {
   static const String _ifaceName = 'wg3004';
   static const String _iosProviderBundle = 'dev.kev208.vpn3004.vpn3004_mobile.WGExtension';
 
+  final MystMobileBridge mystBridge;
   bool _initialized = false;
+  bool _usingMystBridge = false;
+
+  MobileVpnEngine({this.mystBridge = const _FallbackMystMobileBridge()});
 
   Stream<VpnStage> get stageStream {
     if (kIsWeb) return const Stream.empty();
@@ -69,6 +96,7 @@ class MobileVpnEngine {
   }
 
   Future<void> startTunnel(ConnectSession session) async {
+    _usingMystBridge = false;
     await ensureInitialized();
     await WireGuardFlutter.instance.startVpn(
       serverAddress: session.endpoint,
@@ -77,7 +105,29 @@ class MobileVpnEngine {
     );
   }
 
+  /// Connects to a P2P node via native `myst` SDK when available,
+  /// otherwise falls back to the WireGuard tunnel session.
+  Future<void> startNodeTunnel({
+    required VpnNode node,
+    ConnectSession? fallbackSession,
+  }) async {
+    if (node.isP2p && node.mystIdentity != null && mystBridge.isSupported) {
+      _usingMystBridge = true;
+      await mystBridge.connectP2P(providerIdentity: node.mystIdentity!);
+      return;
+    }
+    if (fallbackSession == null) {
+      throw StateError('WireGuard 터널 세션 정보가 없습니다.');
+    }
+    await startTunnel(fallbackSession);
+  }
+
   Future<void> stopTunnel() async {
+    if (_usingMystBridge && mystBridge.isSupported) {
+      _usingMystBridge = false;
+      await mystBridge.disconnectP2P();
+      return;
+    }
     await ensureInitialized();
     await WireGuardFlutter.instance.stopVpn();
   }

@@ -189,6 +189,20 @@ class ApiService {
     return UserProfile.fromJson(data['user'] as Map<String, dynamic>);
   }
 
+  Future<PointsSummary> getPointsSummary({int limit = 25}) async {
+    final res = await http
+        .get(
+          Uri.parse('$_cleanBase/api/v1/points/me?limit=$limit'),
+          headers: _headers(auth: true),
+        )
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode != 200) {
+      throw ApiException(_extractError(res), statusCode: res.statusCode);
+    }
+    final data = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+    return PointsSummary.fromJson(data);
+  }
+
   Future<List<VpnNode>> listNodes() async {
     final res = await http
         .get(Uri.parse('$_cleanBase/api/v1/nodes'), headers: _headers(auth: true))

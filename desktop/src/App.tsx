@@ -47,6 +47,8 @@ import {
   MyDeviceItem,
   OnboardingTunnelState,
   PersistedSettings,
+  PointsSummary,
+  ProviderRuntimeState,
   TunnelRuntimeState,
   UserProfile,
   VpnNode,
@@ -252,6 +254,29 @@ export const App: React.FC = () => {
   });
   const [togglingRelay, setTogglingRelay] = useState(false);
 
+  // Hybrid dVPN: Points & Provider mode states (Provider defaults to OFF)
+  const [pointsSummary, setPointsSummary] = useState<PointsSummary | null>(null);
+  const [pointsModalOpen, setPointsModalOpen] = useState(false);
+  const [pointsLoading, setPointsLoading] = useState(false);
+  const [activeConnectionType, setActiveConnectionType] = useState<'cloud' | 'p2p'>('cloud');
+  const [providerState, setProviderState] = useState<ProviderRuntimeState>({
+    active: false,
+    starting: false,
+    firewallActive: false,
+    mystIdentity: null,
+    activeSessions: 0,
+    sharedBytes: 0,
+    earnedPoints: 0,
+    lastError: null,
+  });
+
+  useEffect(() => {
+    const bridge = window.vpnDesktop;
+    if (!bridge?.getProviderState || !bridge?.onProviderStateChange) return;
+    void bridge.getProviderState().then((s) => setProviderState(s)).catch(() => undefined);
+    return bridge.onProviderStateChange((next) => setProviderState(next));
+  }, []);
+
   useEffect(() => {
     const bridge = window.vpnDesktop;
     if (!bridge?.getUpdateState || !bridge?.onUpdateStateChange) return;
@@ -316,6 +341,54 @@ export const App: React.FC = () => {
       }
     },
     [showToast]
+  );
+
+  const refreshPoints = useCallback(
+    async (apiUrl: string, token: string, silent = true) => {
+      if (!silent) setPointsLoading(true);
+      try {
+        const data = await apiClient.getPointsSummary(apiUrl, token, 30);
+        setPointsSummary(data);
+        setUser((prev) => (prev ? { ...prev, points: data.points } : prev));
+      } catch {
+        // Older backend without /points/me stays graceful
+      } finally {
+        if (!silent) setPointsLoading(false);
+      }
+    },
+    []
+  );
+
+  const handleToggleProvider = useCallback(
+    async (next: boolean) => {
+      const bridge = window.vpnDesktop;
+      if (!bridge?.startProviderMode || !bridge?.stopProviderMode) {
+        showToast('데스크톱 앱 환경에서만 공유 모드를 제어할 수 있습니다.');
+        return;
+      }
+      if (!settings.token) return;
+      if (next) {
+        const res = await bridge.startProviderMode({
+          apiUrl: settings.apiUrl,
+          token: settings.token,
+          nodeId: `p2p-${settings.deviceUid.slice(0, 10)}`,
+          nodeName: `${settings.deviceName} (P2P)`,
+        });
+        setProviderState(res);
+        if (res.active) {
+          showToast('Provider 공유 모드가 활성화되었습니다. (방화벽 보호 적용됨)');
+          void refreshPoints(settings.apiUrl, settings.token, true);
+        } else if (res.lastError) {
+          showToast(res.lastError);
+        }
+      } else {
+        const res = await bridge.stopProviderMode();
+        setProviderState(res);
+        showToast('Provider 공유 모드를 종료하고 방화벽 규칙을 원복했습니다.');
+        void refreshPoints(settings.apiUrl, settings.token, true);
+      }
+    },
+    [refreshPoints, settings.apiUrl, settings.deviceName, settings.deviceUid, settings.token, showToast]
   );
 
   const probeHealth = useCallback(
@@ -530,6 +603,28 @@ export const App: React.FC = () => {
       const target = overrideNode || selectedNode || FALLBACK_HOME_NODE;
       if (!target || !settings.token) return;
       try {
+        // Hybrid dVPN: P2P Provider node connects via Mysterium sidecar (conflict check -> myst -> DNS restore)
+        if (target.node_type === 'p2p_provider' && target.myst_identity && window.vpnDesktop?.connectMystP2P) {
+          const preCheck = await window.vpnDesktop.checkVpnConflicts?.().catch(() => null);
+          if (preCheck && preCheck.conflicts.length > 0) {
+            if (preCheck.hasWarp) {
+              showToast('Cloudflare WARP가 감지되어 자동 해제 후 P2P 노드에 연결합니다.');
+            } else {
+              showToast(`다른 VPN(${preCheck.conflicts.join(', ')})이 켜져 있어 충돌할 수 있습니다.`);
+            }
+          }
+          await window.vpnDesktop.connectMystP2P({
+            providerId: target.myst_identity,
+            nodeName: target.name,
+          });
+          setActiveConnectionType('p2p');
+          void checkConflicts();
+          void refreshPoints(settings.apiUrl, settings.token, true);
+          setTimeout(() => void refreshPublicIp(settings.apiUrl), 1200);
+          return;
+        }
+        setActiveConnectionType('cloud');
+
         const osPlat = isMac
           ? 'macos'
           : vpnState.platform === 'win32'
@@ -630,6 +725,7 @@ export const App: React.FC = () => {
       isMac,
       loadNodesAndPings,
       patchSettings,
+      refreshPoints,
       refreshPublicIp,
       selectedNode,
       settings.apiUrl,
@@ -658,7 +754,18 @@ export const App: React.FC = () => {
     if (!user || !settings.token) return;
     void refreshPublicIp(settings.apiUrl);
     void loadNodesAndPings(settings.apiUrl, settings.token);
-  }, [loadNodesAndPings, refreshPublicIp, settings.apiUrl, settings.token, user]);
+    void refreshPoints(settings.apiUrl, settings.token, true);
+  }, [loadNodesAndPings, refreshPoints, refreshPublicIp, settings.apiUrl, settings.token, user]);
+
+  // Periodically refresh points balance while VPN or Provider mode is active
+  useEffect(() => {
+    if (!user || !settings.token) return;
+    if (!vpnState.connected && !providerState.active) return;
+    const timer = setInterval(() => {
+      void refreshPoints(settings.apiUrl, settings.token!, true);
+    }, 15_000);
+    return () => clearInterval(timer);
+  }, [providerState.active, refreshPoints, settings.apiUrl, settings.token, user, vpnState.connected]);
 
   useEffect(() => {
     if (
@@ -676,7 +783,15 @@ export const App: React.FC = () => {
   const handleDisconnect = async () => {
     clearInternalGatewayPreference();
     if (window.vpnDesktop) {
-      await window.vpnDesktop.disconnectTunnel();
+      if (activeConnectionType === 'p2p' && window.vpnDesktop.disconnectMystP2P) {
+        await window.vpnDesktop.disconnectMystP2P();
+        setActiveConnectionType('cloud');
+      } else {
+        await window.vpnDesktop.disconnectTunnel();
+      }
+    }
+    if (settings.token) {
+      void refreshPoints(settings.apiUrl, settings.token, true);
     }
     setTimeout(() => refreshPublicIp(settings.apiUrl), 1200);
   };
@@ -922,6 +1037,27 @@ export const App: React.FC = () => {
                 <span>
                   v{updateState.availableVersion}{' '}
                   {updateState.manualDownloadUrl ? '다운로드' : '업데이트'}
+                </span>
+              </button>
+            )}
+            {user && !booting && (
+              <button
+                type="button"
+                className="points-pill"
+                title="보유 기여도 포인트 및 정산 원장 보기"
+                onClick={() => {
+                  setPointsModalOpen(true);
+                  if (settings.token) {
+                    void refreshPoints(settings.apiUrl, settings.token, false);
+                  }
+                }}
+              >
+                <span className="points-pill-dot" />
+                <span className="mono">
+                  {(pointsSummary?.points ?? user.points ?? 1000).toLocaleString('ko-KR', {
+                    maximumFractionDigits: 1,
+                  })}{' '}
+                  P
                 </span>
               </button>
             )}
@@ -1483,6 +1619,65 @@ export const App: React.FC = () => {
                     <div className="metric-sub mono">누적 {formatBytes(vpnState.txBytes)}</div>
                   </SpotlightCard>
                 </section>
+
+                <SpotlightCard
+                  className={`provider-card ${providerState.active ? 'active' : ''}`}
+                  spotlightColor={
+                    providerState.active ? 'rgba(34, 197, 94, 0.2)' : 'rgba(173, 109, 255, 0.16)'
+                  }
+                >
+                  <div className="provider-card-head">
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span style={{ fontSize: 13.5, fontWeight: 600 }}>
+                          Provider 공유 모드 (dVPN)
+                        </span>
+                        <span
+                          className={`node-type-badge ${
+                            providerState.firewallActive ? 'guard-on' : 'guard-off'
+                          }`}
+                        >
+                          {providerState.firewallActive ? '방화벽 가드 활성' : '방화벽 대기'}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 3 }}>
+                        내 PC를 P2P 노드로 공유해 포인트를 적립합니다. (SMTP·토렌트 아웃바운드 자동 차단)
+                      </div>
+                    </div>
+                    <SwitchToggle
+                      checked={providerState.active}
+                      onChange={(next) => {
+                        if (!providerState.starting) {
+                          void handleToggleProvider(next);
+                        }
+                      }}
+                    />
+                  </div>
+
+                  {providerState.active && (
+                    <div className="provider-stats-row">
+                      <span className="provider-stat-pill">
+                        연결 소비자 <strong className="mono">{providerState.activeSessions}명</strong>
+                      </span>
+                      <span className="provider-stat-pill">
+                        공유 트래픽{' '}
+                        <strong className="mono">
+                          {(providerState.sharedBytes / (1024 * 1024)).toFixed(2)} MB
+                        </strong>
+                      </span>
+                      <span className="provider-stat-pill earned">
+                        적립{' '}
+                        <strong className="mono">+{providerState.earnedPoints.toFixed(2)} P</strong>
+                      </span>
+                    </div>
+                  )}
+
+                  {providerState.lastError && (
+                    <div className="probe-banner err" style={{ marginTop: 10 }}>
+                      {providerState.lastError}
+                    </div>
+                  )}
+                </SpotlightCard>
               </AnimatedContent>
             )}
 
@@ -1701,7 +1896,12 @@ export const App: React.FC = () => {
 
                 {nodes.map((node, idx) => {
                   const active = selectedNode?.id === node.id;
-                  const ms = pings[node.id];
+                  const isP2P = node.node_type === 'p2p_provider';
+                  const measuredMs = pings[node.id];
+                  const displayMs =
+                    typeof node.rtt_ms === 'number' && isP2P
+                      ? Math.round(node.rtt_ms)
+                      : measuredMs;
                   return (
                     <AnimatedContent key={node.id} delay={idx * 45}>
                       <SpotlightCard
@@ -1718,20 +1918,31 @@ export const App: React.FC = () => {
                         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                           <RegionCodeBadge region={node.region} />
                           <div>
-                            <div style={{ fontWeight: 600, fontSize: 13.5 }}>{node.name}</div>
-                            <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                              {node.endpoint}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                              <span style={{ fontWeight: 600, fontSize: 13.5 }}>{node.name}</span>
+                              <span className={`node-type-badge ${isP2P ? 'p2p' : 'cloud'}`}>
+                                {isP2P ? 'P2P Node' : 'Cloud Gateway'}
+                              </span>
+                            </div>
+                            <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
+                              {isP2P && typeof node.bandwidth_down_mbps === 'number'
+                                ? `↓ ${node.bandwidth_down_mbps.toFixed(0)} Mbps · ↑ ${(node.bandwidth_up_mbps ?? 0).toFixed(0)} Mbps${
+                                    typeof node.packet_loss_pct === 'number'
+                                      ? ` · 손실 ${node.packet_loss_pct.toFixed(1)}%`
+                                      : ''
+                                  }`
+                                : node.endpoint}
                             </div>
                           </div>
                         </div>
 
                         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                          <SignalBars ms={ms} />
+                          <SignalBars ms={displayMs} />
                           <span
                             className="mono"
                             style={{ width: 52, textAlign: 'right', fontSize: 12, color: 'var(--text-secondary)' }}
                           >
-                            {pingingNodes ? '...' : ms != null ? `${ms} ms` : '—'}
+                            {pingingNodes && !isP2P ? '...' : displayMs != null ? `${displayMs} ms` : '—'}
                           </span>
                         </div>
                       </SpotlightCard>
@@ -2607,6 +2818,104 @@ export const App: React.FC = () => {
                 }}
               >
                 등록
+              </button>
+            </div>
+          </SpotlightCard>
+        </div>
+      )}
+
+      {pointsModalOpen && (
+        <div className="modal-backdrop" onClick={() => setPointsModalOpen(false)}>
+          <SpotlightCard
+            className="modal-card points-modal"
+            spotlightColor={spotlightAccent}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
+              <div>
+                <div style={{ fontSize: 15.5, fontWeight: 700 }}>기여도 포인트 원장</div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
+                  초대 가입 시 1,000 P 지급 · 1 GB당 {pointsSummary?.points_per_gb ?? 100} P 정산
+                </div>
+              </div>
+              <button
+                type="button"
+                className="icon-action-btn"
+                title="새로고침"
+                onClick={() => settings.token && void refreshPoints(settings.apiUrl, settings.token, false)}
+              >
+                <RefreshIcon size={14} spinning={pointsLoading} />
+              </button>
+            </div>
+
+            <div className="points-balance-box">
+              <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>현재 보유 잔액</div>
+              <div className="mono" style={{ fontSize: 26, fontWeight: 700, color: '#e9d5ff', marginTop: 2 }}>
+                {(pointsSummary?.points ?? user?.points ?? 1000).toLocaleString('ko-KR', {
+                  minimumFractionDigits: 1,
+                  maximumFractionDigits: 2,
+                })}{' '}
+                P
+              </div>
+            </div>
+
+            <div className="ledger-list">
+              {(pointsSummary?.ledger || []).length === 0 ? (
+                <div style={{ textAlign: 'center', padding: '20px 0', fontSize: 12, color: 'var(--text-muted)' }}>
+                  아직 포인트 정산 내역이 없습니다.
+                </div>
+              ) : (
+                (pointsSummary?.ledger || []).map((item) => {
+                  const positive = item.delta_points > 0;
+                  const neutral = item.delta_points === 0;
+                  return (
+                    <div key={item.id} className="ledger-row">
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                          {item.entry_type === 'seed'
+                            ? '초기 가입 보너스'
+                            : item.entry_type === 'earn'
+                            ? '노드 공유 적립'
+                            : item.entry_type === 'spend'
+                            ? 'P2P 트래픽 차감'
+                            : '본인 기기 간 연결 (0 P)'}
+                        </div>
+                        <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
+                          {item.delta_bytes > 0
+                            ? `${(item.delta_bytes / (1024 * 1024)).toFixed(2)} MB · `
+                            : ''}
+                          {item.memo || item.created_at}
+                        </div>
+                      </div>
+                      <div
+                        className="mono"
+                        style={{
+                          fontSize: 13,
+                          fontWeight: 600,
+                          flexShrink: 0,
+                          color: neutral
+                            ? 'var(--text-muted)'
+                            : positive
+                            ? '#4ade80'
+                            : '#f87171',
+                        }}
+                      >
+                        {positive ? '+' : ''}
+                        {item.delta_points.toFixed(2)} P
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 14 }}>
+              <button
+                type="button"
+                className="btn-subtle"
+                onClick={() => setPointsModalOpen(false)}
+              >
+                닫기
               </button>
             </div>
           </SpotlightCard>

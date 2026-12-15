@@ -84,6 +84,7 @@ class UserOut(BaseModel):
     username: str
     role: Literal["admin", "member"]
     enabled: bool
+    points: float = 1000.0
     created_at: str
 
 
@@ -103,6 +104,15 @@ class NodeOut(BaseModel):
     subnet: str
     is_local: bool
     enabled: bool
+    node_type: str = "wireguard"
+    provider_user_id: int | None = None
+    myst_identity: str = ""
+    rtt_ms: float | None = None
+    bandwidth_up_mbps: float | None = None
+    bandwidth_down_mbps: float | None = None
+    packet_loss_pct: float = 0.0
+    last_heartbeat_ago_sec: int | None = None
+    healthy: bool = True
 
 
 class ConnectRequest(BaseModel):
@@ -200,3 +210,67 @@ class AgentRemovePeerRequest(BaseModel):
     @classmethod
     def _check_public_key(cls, v: str) -> str:
         return _validate_wg_public_key(v)
+
+
+class BillingSettleRequest(BaseModel):
+    session_id: str = Field(..., min_length=1, max_length=128)
+    consumer_user_id: int | None = None
+    consumer_username: str | None = None
+    provider_user_id: int | None = None
+    node_id: str = Field(default="", max_length=64)
+    bytes_sent_delta: int = Field(default=0, ge=0)
+    bytes_received_delta: int = Field(default=0, ge=0)
+
+
+class BillingSettleResponse(BaseModel):
+    action: Literal["CONTINUE", "STOP"]
+    reason: str
+    bytes_settled: int
+    points_transferred: float
+    consumer_points: float
+    provider_points: float
+    self_dealing_blocked: bool = False
+
+
+class NodeHeartbeatRequest(BaseModel):
+    node_id: str = Field(..., min_length=2, max_length=64, pattern=r"^[a-zA-Z0-9._-]+$")
+    name: str | None = Field(default=None, max_length=64)
+    region: str = Field(default="KR", min_length=2, max_length=8)
+    country_flag: str = Field(default="🇰🇷", max_length=8)
+    myst_identity: str = Field(default="", max_length=128)
+    endpoint: str = Field(default="p2p:0", max_length=128)
+    rtt_ms: float = Field(..., ge=0.0, le=10000.0)
+    bandwidth_up_mbps: float = Field(default=0.0, ge=0.0, le=100000.0)
+    bandwidth_down_mbps: float = Field(default=0.0, ge=0.0, le=100000.0)
+    packet_loss_pct: float = Field(default=0.0, ge=0.0, le=100.0)
+    active_sessions: int = Field(default=0, ge=0)
+
+
+class NodeHeartbeatResponse(BaseModel):
+    node_id: str
+    healthy: bool
+    filtered_reason: str | None = None
+    rtt_ms: float
+    packet_loss_pct: float
+    ts: int
+
+
+class PointLedgerItem(BaseModel):
+    id: int
+    session_id: str
+    consumer_user_id: int | None = None
+    provider_user_id: int | None = None
+    node_id: str
+    bytes_delta: int
+    points_delta: float
+    reason: str
+    is_self_dealing: bool
+    created_at: str
+
+
+class PointsSummaryResponse(BaseModel):
+    user_id: int
+    username: str
+    points: float
+    bytes_per_point: int
+    ledger: list[PointLedgerItem]

@@ -17,6 +17,7 @@ import * as crypto from 'crypto';
 import { execFile, spawn, ChildProcess } from 'child_process';
 import { promisify } from 'util';
 import { autoUpdater } from 'electron-updater';
+import { ElectronDvpnController, ProviderStartPayload } from './dvpn';
 
 const execFileAsync = promisify(execFile);
 
@@ -580,7 +581,7 @@ function broadcastState(): void {
 
 const MAC_HELPER_PATH = '/usr/local/libexec/vpn3004-helper';
 const MAC_BUNDLED_WG_INSTALL_DIR = '/usr/local/libexec/vpn3004-wg';
-const MAC_HELPER_VERSION = 'v7';
+const MAC_HELPER_VERSION = 'v8';
 const MAC_WARP_CLI = '/Applications/Cloudflare WARP.app/Contents/Resources/warp-cli';
 const WIN_WARP_CLI = path.join(
   process.env['ProgramFiles'] || 'C:\\Program Files',
@@ -990,6 +991,23 @@ async function ensureMacPrivilegedHelper(): Promise<void> {
     '    networksetup -setsearchdomains Wi-Fi Empty >/dev/null 2>&1 || true',
     '    flush_dns',
     '    ;;',
+    '  provider-guard-on)',
+    '    acquire_lock',
+    '    PF_CONF="/usr/local/etc/wireguard/pf-provider.conf"',
+    '    cat > "$PF_CONF" <<\'PFEOF\'',
+    'block drop out quick proto tcp from any to any port { 25, 465, 587 }',
+    'block drop out quick proto tcp from any to any port 6881:6999',
+    'block drop out quick proto udp from any to any port 6881:6999',
+    'PFEOF',
+    '    chmod 600 "$PF_CONF"',
+    '    /sbin/pfctl -a vpn3004_provider -f "$PF_CONF" >/dev/null 2>&1 || true',
+    '    /sbin/pfctl -e >/dev/null 2>&1 || true',
+    '    ;;',
+    '  provider-guard-off)',
+    '    acquire_lock',
+    '    /sbin/pfctl -a vpn3004_provider -F all >/dev/null 2>&1 || true',
+    '    rm -f /usr/local/etc/wireguard/pf-provider.conf',
+    '    ;;',
     '  *)',
     '    exit 2',
     '    ;;',
@@ -1029,9 +1047,13 @@ async function ensureMacPrivilegedHelper(): Promise<void> {
   await execFileAsync('/usr/bin/osascript', ['-e', osa]);
 }
 
-function invokeMacHelper(action: 'up' | 'up-cached' | 'down' | 'repair', configText?: string): Promise<string> {
+function invokeMacHelper(
+  action: 'up' | 'up-cached' | 'down' | 'repair' | 'provider-guard-on' | 'provider-guard-off',
+  configText?: string,
+  extraArgs: string[] = []
+): Promise<string> {
   return new Promise((resolve, reject) => {
-    const proc = spawn('/usr/bin/sudo', ['-n', MAC_HELPER_PATH, action], {
+    const proc = spawn('/usr/bin/sudo', ['-n', MAC_HELPER_PATH, action, ...extraArgs], {
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     let stdout = '';
@@ -1542,9 +1564,49 @@ function createWindow(): void {
   });
 }
 
+let dvpnController: ElectronDvpnController | null = null;
+
+function getDvpnController(): ElectronDvpnController {
+  if (!dvpnController) {
+    dvpnController = new ElectronDvpnController({
+      onProviderStateChange: (pState) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('dvpn:provider-state-changed', pState);
+        }
+      },
+      enableMacFirewall: async (iface: string) => {
+        if (process.platform === 'darwin') {
+          if (!(await isMacHelperReady())) {
+            await ensureMacPrivilegedHelper();
+          }
+          await invokeMacHelper('provider-guard-on', undefined, [iface]);
+        }
+      },
+      disableMacFirewall: async () => {
+        if (process.platform === 'darwin' && (await isMacHelperReady())) {
+          await invokeMacHelper('provider-guard-off');
+        }
+      },
+      beforeConnectP2P: async () => {
+        const check = await detectConflictingVpns().catch(() => ({ conflicts: [], hasWarp: false }));
+        if (check.hasWarp) {
+          await disconnectConflictingMacWarp().catch(() => false);
+        }
+      },
+      afterDisconnectP2P: async () => {
+        await repairNetworkState().catch(() => false);
+      },
+    });
+  }
+  return dvpnController;
+}
+
 app.on('before-quit', () => {
   isQuitting = true;
   stopOnboardingRelay();
+  if (dvpnController) {
+    void dvpnController.shutdown();
+  }
 });
 
 async function adoptExistingTunnelOnBoot(): Promise<void> {
@@ -1787,6 +1849,49 @@ app.whenReady().then(async () => {
   ipcMain.handle('relay:get-state', () => ({ ...relayState }));
   ipcMain.handle('relay:start', async () => startOnboardingRelay());
   ipcMain.handle('relay:stop', () => stopOnboardingRelay());
+
+  ipcMain.handle('dvpn:provider-state', () => getDvpnController().getProviderState());
+  ipcMain.handle('dvpn:provider-start', async (_evt, payload: ProviderStartPayload) =>
+    getDvpnController().startProvider(payload)
+  );
+  ipcMain.handle('dvpn:provider-stop', async () => getDvpnController().stopProvider());
+  ipcMain.handle(
+    'dvpn:connect-p2p',
+    async (_evt, payload: { providerId: string; nodeName: string; consumerId?: string }) => {
+      state.connecting = true;
+      state.lastError = null;
+      state.statusMessage = 'P2P 터널 협상 중...';
+      broadcastState();
+      try {
+        await getDvpnController().connectP2P(payload);
+        state.connected = true;
+        state.connecting = false;
+        state.nodeName = payload.nodeName;
+        state.assignedIp = 'P2P (myst)';
+        state.connectedAt = Date.now();
+        state.statusMessage = null;
+        broadcastState();
+        return { ...state, platform: process.platform };
+      } catch (err) {
+        state.connected = false;
+        state.connecting = false;
+        state.statusMessage = null;
+        state.lastError = err instanceof Error ? err.message : String(err);
+        broadcastState();
+        throw err;
+      }
+    }
+  );
+  ipcMain.handle('dvpn:disconnect-p2p', async () => {
+    await getDvpnController().disconnectP2P();
+    state.connected = false;
+    state.connecting = false;
+    state.assignedIp = null;
+    state.connectedAt = null;
+    state.statusMessage = null;
+    broadcastState();
+    return { ...state, platform: process.platform };
+  });
 
   if (app.isPackaged) {
     initAutoUpdater();

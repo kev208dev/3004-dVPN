@@ -27,6 +27,20 @@ contextBridge.exposeInMainWorld('vpnDesktop', {
   getRelayState: () => ipcRenderer.invoke('relay:get-state'),
   startRelay: () => ipcRenderer.invoke('relay:start'),
   stopRelay: () => ipcRenderer.invoke('relay:stop'),
+  getProviderState: () => ipcRenderer.invoke('dvpn:provider-state'),
+  startProviderMode: (payload: {
+    apiUrl: string;
+    token: string;
+    nodeId?: string;
+    nodeName?: string;
+  }) => ipcRenderer.invoke('dvpn:provider-start', payload),
+  stopProviderMode: () => ipcRenderer.invoke('dvpn:provider-stop'),
+  connectMystP2P: (payload: {
+    providerId: string;
+    nodeName: string;
+    consumerId?: string;
+  }) => ipcRenderer.invoke('dvpn:connect-p2p', payload),
+  disconnectMystP2P: () => ipcRenderer.invoke('dvpn:disconnect-p2p'),
   onStateChange: (cb: (state: unknown) => void) => {
     const handler = (_evt: Electron.IpcRendererEvent, s: unknown) => cb(s);
     ipcRenderer.on('vpn:state', handler);
@@ -41,6 +55,11 @@ contextBridge.exposeInMainWorld('vpnDesktop', {
     const handler = (_evt: Electron.IpcRendererEvent, s: unknown) => cb(s);
     ipcRenderer.on('relay:state', handler);
     return () => ipcRenderer.removeListener('relay:state', handler);
+  },
+  onProviderStateChange: (cb: (state: unknown) => void) => {
+    const handler = (_evt: Electron.IpcRendererEvent, s: unknown) => cb(s);
+    ipcRenderer.on('dvpn:provider-state-changed', handler);
+    return () => ipcRenderer.removeListener('dvpn:provider-state-changed', handler);
   },
   onTrayQuickConnect: (cb: () => void) => {
     const handler = () => cb();

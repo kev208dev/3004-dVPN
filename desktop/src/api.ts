@@ -1,4 +1,11 @@
-import { AdminOverview, ConnectSession, MyDeviceItem, UserProfile, VpnNode } from './types';
+import {
+  AdminOverview,
+  ConnectSession,
+  MyDeviceItem,
+  PointsSummary,
+  UserProfile,
+  VpnNode,
+} from './types';
 
 export class ApiError extends Error {
   status: number;
@@ -244,6 +251,9 @@ export const apiClient = {
 
   getMe: (baseUrl: string, token: string) =>
     requestJson<{ user: UserProfile; devices?: MyDeviceItem[] }>(baseUrl, '/api/v1/me', {}, token, 6000),
+
+  getPointsSummary: (baseUrl: string, token: string, limit = 30) =>
+    requestJson<PointsSummary>(baseUrl, `/api/v1/points/me?limit=${limit}`, {}, token, 6000),
 
   listMyDevices: async (baseUrl: string, token: string): Promise<MyDeviceItem[]> => {
     try {

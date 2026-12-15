@@ -1123,3 +1123,146 @@ input, button, select {
   background: #4ade80;
   box-shadow: 0 0 8px rgba(74, 222, 128, 0.85);
 }
+
+/* ── Hybrid dVPN: Points, Provider Mode & Node Type Badges ── */
+.points-pill {
+  -webkit-app-region: no-drag;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(173, 109, 255, 0.34);
+  background: rgba(173, 109, 255, 0.12);
+  color: #f3e8ff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.14s ease;
+}
+
+.points-pill:hover {
+  background: rgba(173, 109, 255, 0.22);
+  border-color: rgba(196, 152, 255, 0.58);
+}
+
+.points-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #c084fc;
+  box-shadow: 0 0 8px rgba(192, 132, 252, 0.85);
+}
+
+.provider-card {
+  padding: 15px 18px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(16, 16, 24, 0.72);
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.provider-card.active {
+  border-color: rgba(34, 197, 94, 0.35);
+  background: rgba(16, 26, 20, 0.72);
+}
+
+.provider-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.provider-stats-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.provider-stat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.provider-stat-pill.earned {
+  background: rgba(34, 197, 94, 0.12);
+  border-color: rgba(34, 197, 94, 0.32);
+  color: #bbf7d0;
+}
+
+.node-type-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.node-type-badge.p2p {
+  background: rgba(173, 109, 255, 0.16);
+  border: 1px solid rgba(173, 109, 255, 0.38);
+  color: #e9d5ff;
+}
+
+.node-type-badge.cloud {
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  color: #bae6fd;
+}
+
+.node-type-badge.guard-on {
+  background: rgba(34, 197, 94, 0.15);
+  border: 1px solid rgba(34, 197, 94, 0.35);
+  color: #86efac;
+}
+
+.node-type-badge.guard-off {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--text-muted);
+}
+
+.points-modal {
+  width: min(460px, 92vw);
+}
+
+.points-balance-box {
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid rgba(173, 109, 255, 0.26);
+  background: linear-gradient(135deg, rgba(124, 58, 237, 0.16), rgba(30, 27, 75, 0.36));
+  margin-bottom: 12px;
+}
+
+.ledger-list {
+  max-height: 260px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ledger-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}

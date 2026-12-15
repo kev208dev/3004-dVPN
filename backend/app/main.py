@@ -27,6 +27,8 @@ from .schemas import (
     AgentRemovePeerRequest,
     AgentSyncPeerRequest,
     AuthResponse,
+    BillingSettleRequest,
+    BillingSettleResponse,
     BootstrapRequest,
     ChangePasswordRequest,
     ConnectRequest,
@@ -35,7 +37,11 @@ from .schemas import (
     CreateNodeRequest,
     DeleteAccountRequest,
     LoginRequest,
+    NodeHeartbeatRequest,
+    NodeHeartbeatResponse,
     NodeOut,
+    PointLedgerItem,
+    PointsSummaryResponse,
     RegisterRequest,
     UpdateUserRoleRequest,
     UserOut,
@@ -125,14 +131,39 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
             jwt_secret,
         )
 
+    INITIAL_SEED_POINTS = float(os.environ.get("VPN3004_INITIAL_POINTS", "1000.0"))
+    BYTES_PER_POINT = max(1, int(os.environ.get("VPN3004_BYTES_PER_POINT", str(10 * 1024 * 1024))))
+    MAX_NODE_RTT_MS = float(os.environ.get("VPN3004_MAX_RTT_MS", "200.0"))
+    MAX_NODE_PACKET_LOSS_PCT = float(os.environ.get("VPN3004_MAX_LOSS_PCT", "5.0"))
+    HEARTBEAT_TTL_SEC = float(os.environ.get("VPN3004_HEARTBEAT_TTL_SEC", "30.0"))
+
     def _row_to_user(row: Any) -> UserOut:
         return UserOut(
             id=row["id"],
             username=row["username"],
             role=row["role"],
             enabled=bool(row["enabled"]),
+            points=round(float(row["points"]), 4),
             created_at=row["created_at"],
         )
+
+    def _evaluate_node_health(row: Any, now_ts: float) -> tuple[bool, str | None, int | None]:
+        node_type = row["node_type"] if "node_type" in row.keys() else "wireguard"
+        last_hb = row["last_heartbeat_at"] if "last_heartbeat_at" in row.keys() else None
+        rtt = row["rtt_ms"] if "rtt_ms" in row.keys() else None
+        loss = float(row["packet_loss_pct"] or 0.0) if "packet_loss_pct" in row.keys() else 0.0
+        ago_sec = int(max(0.0, now_ts - float(last_hb))) if last_hb is not None else None
+
+        # Static local/admin WireGuard nodes without dynamic heartbeats stay healthy by default
+        if node_type != "mysterium_p2p" and last_hb is None:
+            return True, None, None
+        if last_hb is None or (now_ts - float(last_hb)) > HEARTBEAT_TTL_SEC:
+            return False, "stale_heartbeat", ago_sec
+        if rtt is not None and float(rtt) > MAX_NODE_RTT_MS:
+            return False, "high_rtt", ago_sec
+        if loss > MAX_NODE_PACKET_LOSS_PCT:
+            return False, "high_packet_loss", ago_sec
+        return True, None, ago_sec
 
     def get_current_user(authorization: str | None = Header(default=None)) -> dict[str, Any]:
         if not authorization or not authorization.lower().startswith("bearer "):
@@ -204,8 +235,17 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="이미 초기 관리자가 설정되어 있습니다.")
             now = utc_now_iso()
             cur = c.execute(
-                "INSERT INTO users (username, password_hash, role, enabled, created_at) VALUES (?, ?, 'admin', 1, ?)",
-                (req.username, hash_password(req.password), now),
+                "INSERT INTO users (username, password_hash, role, enabled, points, created_at) VALUES (?, ?, 'admin', 1, ?, ?)",
+                (req.username, hash_password(req.password), INITIAL_SEED_POINTS, now),
+            )
+            c.execute(
+                """
+                INSERT INTO point_ledger (
+                    session_id, consumer_user_id, provider_user_id, node_id,
+                    bytes_delta, points_delta, reason, is_self_dealing, created_at
+                ) VALUES ('', NULL, ?, '', 0, ?, 'bootstrap_seed', 0, ?)
+                """,
+                (cur.lastrowid, INITIAL_SEED_POINTS, now),
             )
             row = c.execute("SELECT * FROM users WHERE id = ?", (cur.lastrowid,)).fetchone()
         token = _issue_user_token(row)
@@ -226,10 +266,19 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
 
             now = utc_now_iso()
             cur = c.execute(
-                "INSERT INTO users (username, password_hash, role, enabled, created_at) VALUES (?, ?, 'member', 1, ?)",
-                (req.username, hash_password(req.password), now),
+                "INSERT INTO users (username, password_hash, role, enabled, points, created_at) VALUES (?, ?, 'member', 1, ?, ?)",
+                (req.username, hash_password(req.password), INITIAL_SEED_POINTS, now),
             )
             c.execute("UPDATE invites SET used_count = used_count + 1 WHERE id = ?", (inv["id"],))
+            c.execute(
+                """
+                INSERT INTO point_ledger (
+                    session_id, consumer_user_id, provider_user_id, node_id,
+                    bytes_delta, points_delta, reason, is_self_dealing, created_at
+                ) VALUES ('', NULL, ?, '', 0, ?, 'invite_seed', 0, ?)
+                """,
+                (cur.lastrowid, INITIAL_SEED_POINTS, now),
+            )
             row = c.execute("SELECT * FROM users WHERE id = ?", (cur.lastrowid,)).fetchone()
 
         token = _issue_user_token(row)
@@ -420,13 +469,26 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
         return {"id": device_id, "deleted": True}
 
     @app.get("/api/v1/nodes", response_model=list[NodeOut])
-    def list_nodes(_: dict[str, Any] = Depends(get_current_user)) -> list[NodeOut]:
+    def list_nodes(
+        include_unhealthy: bool = False,
+        _: dict[str, Any] = Depends(get_current_user),
+    ) -> list[NodeOut]:
+        now_ts = time.time()
         with db.conn() as c:
-            rows = c.execute("SELECT * FROM nodes WHERE enabled = 1 ORDER BY is_local DESC, created_at ASC").fetchall()
+            rows = c.execute(
+                "SELECT * FROM nodes WHERE enabled = 1 ORDER BY is_local DESC, rtt_ms ASC NULLS LAST, created_at ASC"
+            ).fetchall()
         result: list[NodeOut] = []
         for r in rows:
+            healthy, _reason, ago_sec = _evaluate_node_health(r, now_ts)
+            if not include_unhealthy and not healthy:
+                continue
             ep = r["endpoint"]
             host, port_str = ep.rsplit(":", 1) if ":" in ep else (ep, "51820")
+            try:
+                port_num = int(port_str)
+            except ValueError:
+                port_num = 51820
             result.append(
                 NodeOut(
                     id=r["id"],
@@ -434,14 +496,269 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
                     region=r["region"],
                     country_flag=r["country_flag"],
                     host=host,
-                    port=int(port_str),
+                    port=port_num,
                     endpoint=ep,
                     subnet=r["subnet"],
                     is_local=bool(r["is_local"]),
                     enabled=bool(r["enabled"]),
+                    node_type=r["node_type"],
+                    provider_user_id=r["provider_user_id"],
+                    myst_identity=r["myst_identity"],
+                    rtt_ms=r["rtt_ms"],
+                    bandwidth_up_mbps=r["bandwidth_up_mbps"],
+                    bandwidth_down_mbps=r["bandwidth_down_mbps"],
+                    packet_loss_pct=float(r["packet_loss_pct"] or 0.0),
+                    last_heartbeat_ago_sec=ago_sec,
+                    healthy=healthy,
                 )
             )
         return result
+
+    # ---------------- Hybrid dVPN Billing & Node Heartbeat Endpoints ---------------- #
+
+    @app.get("/api/v1/points/me", response_model=PointsSummaryResponse)
+    def get_my_points(user: dict[str, Any] = Depends(get_current_user)) -> PointsSummaryResponse:
+        uid = int(user["id"])
+        with db.conn() as c:
+            u_row = c.execute("SELECT id, username, points FROM users WHERE id = ?", (uid,)).fetchone()
+            rows = c.execute(
+                """
+                SELECT * FROM point_ledger
+                WHERE consumer_user_id = ? OR provider_user_id = ?
+                ORDER BY id DESC
+                LIMIT 50
+                """,
+                (uid, uid),
+            ).fetchall()
+        return PointsSummaryResponse(
+            user_id=u_row["id"],
+            username=u_row["username"],
+            points=round(float(u_row["points"]), 4),
+            bytes_per_point=BYTES_PER_POINT,
+            ledger=[
+                PointLedgerItem(
+                    id=r["id"],
+                    session_id=r["session_id"],
+                    consumer_user_id=r["consumer_user_id"],
+                    provider_user_id=r["provider_user_id"],
+                    node_id=r["node_id"],
+                    bytes_delta=int(r["bytes_delta"]),
+                    points_delta=round(float(r["points_delta"]), 4),
+                    reason=r["reason"],
+                    is_self_dealing=bool(r["is_self_dealing"]),
+                    created_at=r["created_at"],
+                )
+                for r in rows
+            ],
+        )
+
+    @app.post("/api/v1/billing/settle", response_model=BillingSettleResponse)
+    @app.post("/billing/settle", response_model=BillingSettleResponse)
+    def settle_billing(
+        req: BillingSettleRequest,
+        caller: dict[str, Any] = Depends(get_current_user),
+    ) -> BillingSettleResponse:
+        provider_id = int(req.provider_user_id or caller["id"])
+        if caller["role"] != "admin" and provider_id != int(caller["id"]):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="다른 제공자 계정 대신 정산을 요청할 수 없습니다.",
+            )
+
+        total_bytes = int(req.bytes_sent_delta) + int(req.bytes_received_delta)
+        points_cost = round(total_bytes / BYTES_PER_POINT, 4) if total_bytes > 0 else 0.0
+        now = utc_now_iso()
+
+        with db.immediate_conn() as c:
+            prov_row = c.execute("SELECT id, points FROM users WHERE id = ? AND enabled = 1", (provider_id,)).fetchone()
+            if not prov_row:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="제공자 계정을 찾을 수 없습니다.")
+
+            if req.consumer_user_id is not None:
+                cons_row = c.execute(
+                    "SELECT id, points FROM users WHERE id = ? AND enabled = 1",
+                    (req.consumer_user_id,),
+                ).fetchone()
+            elif req.consumer_username:
+                cons_row = c.execute(
+                    "SELECT id, points FROM users WHERE username = ? AND enabled = 1",
+                    (req.consumer_username.strip(),),
+                ).fetchone()
+            else:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="consumer_user_id 또는 consumer_username이 필요합니다.",
+                )
+
+            if not cons_row:
+                return BillingSettleResponse(
+                    action="STOP",
+                    reason="consumer_not_found",
+                    bytes_settled=0,
+                    points_transferred=0.0,
+                    consumer_points=0.0,
+                    provider_points=round(float(prov_row["points"]), 4),
+                    self_dealing_blocked=False,
+                )
+
+            consumer_id = int(cons_row["id"])
+            consumer_pts = round(float(cons_row["points"]), 4)
+            provider_pts = round(float(prov_row["points"]), 4)
+
+            # Anti-abuse: Self-dealing prevention (same user_id on both ends -> 0 point delta)
+            if consumer_id == provider_id:
+                c.execute(
+                    """
+                    INSERT INTO point_ledger (
+                        session_id, consumer_user_id, provider_user_id, node_id,
+                        bytes_delta, points_delta, reason, is_self_dealing, created_at
+                    ) VALUES (?, ?, ?, ?, ?, 0.0, 'self_dealing_zero', 1, ?)
+                    """,
+                    (req.session_id, consumer_id, provider_id, req.node_id, total_bytes, now),
+                )
+                return BillingSettleResponse(
+                    action="CONTINUE",
+                    reason="self_dealing_zero",
+                    bytes_settled=total_bytes,
+                    points_transferred=0.0,
+                    consumer_points=consumer_pts,
+                    provider_points=provider_pts,
+                    self_dealing_blocked=True,
+                )
+
+            # Force disconnect if consumer has insufficient points
+            if consumer_pts <= 0.0 or (points_cost > 0.0 and consumer_pts < points_cost):
+                partial = round(max(0.0, consumer_pts), 4)
+                if partial > 0.0:
+                    c.execute("UPDATE users SET points = 0.0 WHERE id = ?", (consumer_id,))
+                    c.execute("UPDATE users SET points = ROUND(points + ?, 4) WHERE id = ?", (partial, provider_id))
+                    provider_pts = round(provider_pts + partial, 4)
+                c.execute(
+                    """
+                    INSERT INTO point_ledger (
+                        session_id, consumer_user_id, provider_user_id, node_id,
+                        bytes_delta, points_delta, reason, is_self_dealing, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'insufficient_points_stop', 0, ?)
+                    """,
+                    (req.session_id, consumer_id, provider_id, req.node_id, total_bytes, partial, now),
+                )
+                return BillingSettleResponse(
+                    action="STOP",
+                    reason="insufficient_points",
+                    bytes_settled=total_bytes,
+                    points_transferred=partial,
+                    consumer_points=0.0,
+                    provider_points=provider_pts,
+                    self_dealing_blocked=False,
+                )
+
+            # Atomic point transfer
+            if points_cost > 0.0:
+                c.execute("UPDATE users SET points = ROUND(points - ?, 4) WHERE id = ?", (points_cost, consumer_id))
+                c.execute("UPDATE users SET points = ROUND(points + ?, 4) WHERE id = ?", (points_cost, provider_id))
+                consumer_pts = round(consumer_pts - points_cost, 4)
+                provider_pts = round(provider_pts + points_cost, 4)
+
+            c.execute(
+                """
+                INSERT INTO point_ledger (
+                    session_id, consumer_user_id, provider_user_id, node_id,
+                    bytes_delta, points_delta, reason, is_self_dealing, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'traffic_settle', 0, ?)
+                """,
+                (req.session_id, consumer_id, provider_id, req.node_id, total_bytes, points_cost, now),
+            )
+
+        return BillingSettleResponse(
+            action="CONTINUE",
+            reason="settled",
+            bytes_settled=total_bytes,
+            points_transferred=points_cost,
+            consumer_points=consumer_pts,
+            provider_points=provider_pts,
+            self_dealing_blocked=False,
+        )
+
+    @app.post("/api/v1/nodes/heartbeat", response_model=NodeHeartbeatResponse)
+    @app.post("/nodes/heartbeat", response_model=NodeHeartbeatResponse)
+    def report_node_heartbeat(
+        req: NodeHeartbeatRequest,
+        caller: dict[str, Any] = Depends(get_current_user),
+    ) -> NodeHeartbeatResponse:
+        now_ts = time.time()
+        now_iso = utc_now_iso()
+        display_name = (req.name or f"{req.region.upper()} · P2P {caller['username']}").strip()
+
+        with db.conn() as c:
+            existing = c.execute("SELECT * FROM nodes WHERE id = ?", (req.node_id,)).fetchone()
+            if existing:
+                if existing["provider_user_id"] not in (None, caller["id"]) and caller["role"] != "admin":
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="다른 사용자의 노드에 하트비트를 보고할 수 없습니다.",
+                    )
+                c.execute(
+                    """
+                    UPDATE nodes
+                    SET name = ?, region = ?, country_flag = ?, endpoint = ?,
+                        node_type = 'mysterium_p2p', provider_user_id = ?, myst_identity = ?,
+                        rtt_ms = ?, bandwidth_up_mbps = ?, bandwidth_down_mbps = ?,
+                        packet_loss_pct = ?, last_heartbeat_at = ?, enabled = 1
+                    WHERE id = ?
+                    """,
+                    (
+                        display_name,
+                        req.region.upper(),
+                        req.country_flag,
+                        req.endpoint,
+                        caller["id"],
+                        req.myst_identity,
+                        req.rtt_ms,
+                        req.bandwidth_up_mbps,
+                        req.bandwidth_down_mbps,
+                        req.packet_loss_pct,
+                        now_ts,
+                        req.node_id,
+                    ),
+                )
+            else:
+                c.execute(
+                    """
+                    INSERT INTO nodes (
+                        id, name, region, country_flag, endpoint, subnet, server_ip, dns,
+                        is_local, enabled, node_type, provider_user_id, myst_identity,
+                        rtt_ms, bandwidth_up_mbps, bandwidth_down_mbps, packet_loss_pct,
+                        last_heartbeat_at, created_at
+                    ) VALUES (?, ?, ?, ?, ?, '10.182.0.0/16', '10.182.0.1', '1.1.1.1, 8.8.8.8',
+                              0, 1, 'mysterium_p2p', ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        req.node_id,
+                        display_name,
+                        req.region.upper(),
+                        req.country_flag,
+                        req.endpoint,
+                        caller["id"],
+                        req.myst_identity,
+                        req.rtt_ms,
+                        req.bandwidth_up_mbps,
+                        req.bandwidth_down_mbps,
+                        req.packet_loss_pct,
+                        now_ts,
+                        now_iso,
+                    ),
+                )
+            updated = c.execute("SELECT * FROM nodes WHERE id = ?", (req.node_id,)).fetchone()
+
+        healthy, filtered_reason, _ = _evaluate_node_health(updated, now_ts)
+        return NodeHeartbeatResponse(
+            node_id=req.node_id,
+            healthy=healthy,
+            filtered_reason=filtered_reason,
+            rtt_ms=req.rtt_ms,
+            packet_loss_pct=req.packet_loss_pct,
+            ts=int(now_ts * 1000),
+        )
 
     def _reconcile_local_node() -> dict[str, int]:
         with db.conn() as c:

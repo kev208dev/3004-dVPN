@@ -110,11 +110,22 @@ myst = MystSidecarClient(
     ),
     firewall_guard=guard,
 )
-myst.start_daemon()
-health = myst.health_check()
-identity = os.environ.get("VPN3004_MYST_IDENTITY") or health.get("identity") or os.environ["VPN3004_NODE_ID"]
-svc = myst.start_wireguard_service(provider_id=identity)
-svc_id = str(svc.get("id", ""))
+myst.start_daemon(wait_ready_sec=45.0)
+identity = os.environ.get("VPN3004_MYST_IDENTITY") or ""
+if not identity:
+    try:
+        identity = myst.ensure_identity()
+    except Exception as exc:
+        print(f"[warn] myst.ensure_identity failed ({exc}), falling back to NODE_ID", flush=True)
+        identity = os.environ["VPN3004_NODE_ID"]
+
+svc_id = ""
+try:
+    svc = myst.start_wireguard_service(provider_id=identity)
+    svc_id = str(svc.get("id", ""))
+except Exception as exc:
+    print(f"[warn] start_wireguard_service failed ({exc}); keeping firewall guard + worker active", flush=True)
+    guard.enable()
 
 worker = ProviderWorker(
     config=ProviderWorkerConfig(

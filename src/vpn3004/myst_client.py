@@ -97,8 +97,9 @@ class MystSidecarClient:
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="ignore").strip()
             raise TequilapiError(f"Tequilapi {method} {path} failed ({exc.code}): {err_body}", exc.code) from exc
-        except urllib.error.URLError as exc:
-            raise TequilapiError(f"Tequilapi unreachable ({url}): {exc.reason}", 0) from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            reason = getattr(exc, "reason", exc)
+            raise TequilapiError(f"Tequilapi unreachable ({url}): {reason}", 0) from exc
 
     def _request(
         self,
@@ -135,7 +136,7 @@ class MystSidecarClient:
         cmd.append("daemon")
         return cmd
 
-    def start_daemon(self, wait_ready_sec: float = 15.0) -> bool:
+    def start_daemon(self, wait_ready_sec: float = 45.0) -> bool:
         """Start `myst` sidecar process and wait until Tequilapi /healthcheck responds."""
         if self._proc is not None and self._proc.poll() is None:
             return True
@@ -186,6 +187,25 @@ class MystSidecarClient:
 
     def health_check(self) -> dict[str, Any]:
         return dict(self._request("GET", "/healthcheck", None, 3.0) or {})
+
+    def ensure_identity(self, passphrase: str = "") -> str:
+        """Return an existing unlocked identity or create and unlock a new one."""
+        data = self._request("GET", "/identities", None, 8.0) or {}
+        identities = data.get("identities", []) if isinstance(data, dict) else []
+        identity = ""
+        for item in identities:
+            if isinstance(item, dict) and item.get("id"):
+                identity = str(item["id"])
+                break
+        if not identity:
+            created = self._request("POST", "/identities", {"passphrase": passphrase}, 15.0) or {}
+            identity = str(created.get("id", ""))
+        if identity:
+            try:
+                self._request("PUT", f"/identities/{identity}/unlock", {"passphrase": passphrase}, 10.0)
+            except TequilapiError:
+                pass
+        return identity
 
     # ---------------- Consumer API ---------------- #
 

@@ -1,4 +1,5 @@
 import { ChildProcess, execFile, spawn } from 'child_process';
+import fs from 'fs';
 import os from 'os';
 import { promisify } from 'util';
 
@@ -67,7 +68,13 @@ export class ElectronDvpnController {
     this.tequilapiUrl = (process.env.VPN3004_MYST_TEQUILAPI_URL || 'http://127.0.0.1:4050').replace(/\/+$/, '');
     this.brokerUrl = process.env.VPN3004_MYST_BROKER_URL || 'nats://10.77.0.1:4222';
     this.discoveryUrl = process.env.VPN3004_MYST_DISCOVERY_URL || 'http://10.77.0.1:8050/api/v3';
-    this.mystBinary = process.env.VPN3004_MYST_BIN || 'myst';
+    this.mystBinary =
+      process.env.VPN3004_MYST_BIN ||
+      (process.platform === 'darwin' && fs.existsSync('/opt/homebrew/bin/myst')
+        ? '/opt/homebrew/bin/myst'
+        : process.platform === 'darwin' && fs.existsSync('/usr/local/bin/myst')
+        ? '/usr/local/bin/myst'
+        : 'myst');
     this.ifaceName = process.env.VPN3004_PROVIDER_IFACE || 'wg0';
   }
 
@@ -142,7 +149,7 @@ export class ElectronDvpnController {
       }
     }
 
-    const deadline = Date.now() + 8000;
+    const deadline = Date.now() + 25_000;
     while (Date.now() < deadline) {
       if (await this.isMystHealthy()) return;
       await new Promise((r) => setTimeout(r, 350));
@@ -155,10 +162,17 @@ export class ElectronDvpnController {
 
   private async resolveIdentity(): Promise<string> {
     const data = await this.tequilapi<{ identities?: Array<{ id?: string }> }>('GET', '/identities');
-    const first = data.identities?.find((item) => item?.id)?.id;
-    if (first) return first;
-    const created = await this.tequilapi<{ id: string }>('POST', '/identities', { passphrase: '' });
-    return created.id;
+    let id = data.identities?.find((item) => item?.id)?.id;
+    if (!id) {
+      const created = await this.tequilapi<{ id: string }>('POST', '/identities', { passphrase: '' });
+      id = created.id;
+    }
+    if (id) {
+      await this.tequilapi('PUT', `/identities/${encodeURIComponent(id)}/unlock`, { passphrase: '' }).catch(
+        () => undefined
+      );
+    }
+    return id;
   }
 
   private async enableFirewallGuard(): Promise<void> {
@@ -304,11 +318,15 @@ export class ElectronDvpnController {
     nodeName: string,
     identity: string
   ): Promise<void> {
-    // 1. Poll active sessions & settle deltas
-    const sessData = await this.tequilapi<{ sessions?: MystSession[] }>('GET', '/sessions').catch(() => ({
+    // 1. Poll active sessions & settle deltas (myst 1.43+ returns `items`, older versions return `sessions`)
+    const sessData = await this.tequilapi<{ items?: MystSession[]; sessions?: MystSession[] }>(
+      'GET',
+      '/sessions'
+    ).catch(() => ({
+      items: [],
       sessions: [],
     }));
-    const sessions = sessData.sessions || [];
+    const sessions = sessData.items || sessData.sessions || [];
     const seenIds = new Set<string>();
     let tickDeltaBytes = 0;
     let tickEarned = 0;

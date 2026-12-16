@@ -281,8 +281,11 @@ class MystSidecarClient:
 
     def get_active_sessions(self) -> list[dict[str, Any]]:
         data = self._request("GET", "/sessions", None, 5.0)
-        if isinstance(data, dict) and "sessions" in data:
-            return list(data["sessions"])
+        if isinstance(data, dict):
+            if isinstance(data.get("items"), list):
+                return list(data["items"])
+            if isinstance(data.get("sessions"), list):
+                return list(data["sessions"])
         return list(data) if isinstance(data, list) else []
 
     def kill_session(self, session_id: str) -> None:

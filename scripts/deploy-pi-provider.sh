@@ -155,6 +155,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+User=root
+Environment="HOME=/root"
 EnvironmentFile=${ENV_DIR}/provider.env
 ExecStart=/usr/bin/python3 ${INSTALL_DIR}/run_provider.py
 Restart=always

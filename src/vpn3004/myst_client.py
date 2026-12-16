@@ -138,6 +138,8 @@ class MystSidecarClient:
             return True
 
         env = os.environ.copy()
+        if not env.get("HOME"):
+            env["HOME"] = os.path.expanduser("~") if os.path.expanduser("~") != "~" else "/root"
         env["MYST_BROKER_ADDRESS"] = self.config.broker_address
         env["MYST_DISCOVERY_ADDRESS"] = self.config.discovery_address
         env["MYST_PRICE_GIB"] = "0"

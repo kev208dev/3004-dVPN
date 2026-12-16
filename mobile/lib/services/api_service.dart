@@ -22,7 +22,7 @@ class ApiService {
 
   static String normalizeBaseUrl(String raw) {
     var s = raw.trim().replaceAll(RegExp(r'/+$'), '');
-    if (s.isEmpty) return 'http://10.77.0.1:8000';
+    if (s.isEmpty) return 'http://10.77.0.1:8100';
     if (!RegExp(r'^https?://', caseSensitive: false).hasMatch(s)) {
       final isPrivate = RegExp(r'^(10\.|192\.168\.|127\.|172\.(1[6-9]|2\d|3[0-1])\.)').hasMatch(s);
       s = '${isPrivate ? 'http' : 'https'}://$s';

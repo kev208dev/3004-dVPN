@@ -19,13 +19,14 @@ if [[ "${EUID}" -ne 0 ]]; then
   exit 1
 fi
 
-API_URL="http://10.77.0.1:8000"
+API_URL="http://127.0.0.1:8100"
 TOKEN=""
 NODE_ID="p2p-$(hostname | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')"
 NODE_NAME="대한민국 · P2P 노드"
 REGION="KR"
-BROKER_URL="nats://10.77.0.1:4222"
-DISCOVERY_URL="http://10.77.0.1:8050/api/v3"
+BROKER_URL="nats://127.0.0.1:4222"
+DISCOVERY_URL="http://127.0.0.1:8050/api/v3"
+PROVIDER_IFACE="myst0"
 MYST_VERSION="${MYST_VERSION:-1.43.0}"
 
 while [[ $# -gt 0 ]]; do
@@ -37,6 +38,7 @@ while [[ $# -gt 0 ]]; do
     --region)     REGION="$2"; shift 2 ;;
     --broker)     BROKER_URL="$2"; shift 2 ;;
     --discovery)  DISCOVERY_URL="$2"; shift 2 ;;
+    --iface)      PROVIDER_IFACE="$2"; shift 2 ;;
     *) echo "알 수 없는 옵션: $1" >&2; exit 1 ;;
   esac
 done
@@ -47,8 +49,8 @@ if [[ -z "${TOKEN}" ]]; then
 fi
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-INSTALL_DIR="/opt/3004-vpn"
-ENV_DIR="/etc/3004-vpn"
+INSTALL_DIR="/opt/3004-dvpn-provider"
+ENV_DIR="/etc/3004-dvpn"
 mkdir -p "${INSTALL_DIR}" "${ENV_DIR}"
 chmod 700 "${ENV_DIR}"
 
@@ -89,17 +91,19 @@ VPN3004_NODE_NAME=${NODE_NAME}
 VPN3004_REGION=${REGION}
 VPN3004_NATS_BROKER_URL=${BROKER_URL}
 VPN3004_DISCOVERY_URL=${DISCOVERY_URL}
+VPN3004_PROVIDER_IFACE=${PROVIDER_IFACE}
 VPN3004_MYST_BIN=$(command -v myst)
 EOF
 chmod 600 "${ENV_DIR}/provider.env"
 
-echo "[3/4] Provider 런너 스크립트 생성 (/opt/3004-vpn/run_provider.py)..."
+echo "[3/4] Provider 런너 스크립트 생성 (${INSTALL_DIR}/run_provider.py)..."
 cat >"${INSTALL_DIR}/run_provider.py" <<'PYEOF'
 import os, signal, sys, time
-sys.path.insert(0, "/opt/3004-vpn/src")
+sys.path.insert(0, "/opt/3004-dvpn-provider/src")
 from vpn3004 import MystConfig, MystSidecarClient, ProviderFirewallGuard, ProviderWorker, ProviderWorkerConfig
 
-guard = ProviderFirewallGuard(os_name="linux")
+iface = os.environ.get("VPN3004_PROVIDER_IFACE", "myst0")
+guard = ProviderFirewallGuard(os_name="linux", interface=iface)
 myst = MystSidecarClient(
     config=MystConfig(
         myst_bin=os.environ["VPN3004_MYST_BIN"],
@@ -109,6 +113,7 @@ myst = MystSidecarClient(
         price_per_hour=0.0,
     ),
     firewall_guard=guard,
+    provider_interface=iface,
 )
 myst.start_daemon(wait_ready_sec=45.0)
 identity = os.environ.get("VPN3004_MYST_IDENTITY") or ""
@@ -157,10 +162,10 @@ while True:
     time.sleep(1)
 PYEOF
 
-echo "[4/4] systemd 서비스 등록 및 기동 (vpn3004-provider.service)..."
-cat >/etc/systemd/system/vpn3004-provider.service <<EOF
+echo "[4/4] systemd 서비스 등록 및 기동 (3004-dvpn-provider.service)..."
+cat >/etc/systemd/system/3004-dvpn-provider.service <<EOF
 [Unit]
-Description=3004 VPN P2P Provider Worker & Myst Sidecar (${NODE_ID})
+Description=3004 dVPN P2P Provider Worker & Myst Sidecar (${NODE_ID})
 After=network-online.target
 Wants=network-online.target
 
@@ -178,13 +183,16 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable --now vpn3004-provider.service
+systemctl enable --now 3004-dvpn-provider.service
+systemctl restart 3004-dvpn-provider.service
 
 echo ""
 echo "=========================================================="
-echo " 3004 VPN P2P Provider 노드 배포 완료! (${MYST_ARCH})"
+echo " 3004-dVPN P2P Provider 노드 배포 완료! (${MYST_ARCH})"
 echo " - Node ID:   ${NODE_ID} (${REGION})"
+echo " - Interface: ${PROVIDER_IFACE} (기존 wg0 무영향)"
+echo " - API URL:   ${API_URL}"
 echo " - Broker:    ${BROKER_URL}"
 echo " - Discovery: ${DISCOVERY_URL}"
-echo " - Service:   systemctl status vpn3004-provider.service"
+echo " - Service:   systemctl status 3004-dvpn-provider.service"
 echo "=========================================================="

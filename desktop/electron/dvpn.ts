@@ -75,7 +75,7 @@ export class ElectronDvpnController {
         : process.platform === 'darwin' && fs.existsSync('/usr/local/bin/myst')
         ? '/usr/local/bin/myst'
         : 'myst');
-    this.ifaceName = process.env.VPN3004_PROVIDER_IFACE || 'wg0';
+    this.ifaceName = process.env.VPN3004_PROVIDER_IFACE || 'myst0';
   }
 
   getProviderState(): ProviderRuntimeState {

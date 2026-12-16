@@ -1,8 +1,8 @@
 {
-  "name": "vpn3004-desktop",
-  "version": "1.5.9",
+  "name": "vpn3004-dvpn-desktop",
+  "version": "2.0.0",
   "author": "kev208dev",
-  "description": "3004 VPN — Secure WireGuard Desktop Client",
+  "description": "3004 dVPN — Hybrid P2P Decentralized VPN Desktop Client",
   "main": "dist-electron/main.js",
   "private": true,
   "scripts": {

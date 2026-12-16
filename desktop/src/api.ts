@@ -18,7 +18,7 @@ export class ApiError extends Error {
 
 export function normalizeServerUrl(raw: string): string {
   let s = raw.trim().replace(/\/+$/, '');
-  if (!s) return 'http://10.77.0.1:8000';
+  if (!s) return 'http://10.77.0.1:8100';
   if (!/^https?:\/\//i.test(s)) {
     // trycloudflare or domain defaults to https, private IP defaults to http
     const isPrivateIp = /^(10\.|192\.168\.|127\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(s);
@@ -27,7 +27,7 @@ export function normalizeServerUrl(raw: string): string {
   return s;
 }
 
-const INTERNAL_GW_URL = 'http://10.77.0.1:8000';
+const INTERNAL_GW_URL = 'http://10.77.0.1:8100';
 let preferInternalUntil = 0;
 
 export function hintPreferInternalGateway(durationMs = 90_000): void {

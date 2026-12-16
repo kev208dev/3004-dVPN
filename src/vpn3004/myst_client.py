@@ -115,7 +115,13 @@ class MystSidecarClient:
     # ---------------- Daemon Lifecycle ---------------- #
 
     def build_daemon_command(self) -> list[str]:
-        """Build isolated private-network `myst` command with crypto payments disabled (price=0)."""
+        """Build isolated private-network `myst` (>=1.43) daemon command.
+
+        Note: In myst 1.43+, `--payment.price-gib`, `--payment.price-hour`, and
+        `--agreed-terms-and-conditions` are `service` subcommand flags rather than
+        global `daemon` flags. Zero-pricing is enforced via the private Discovery
+        server and `POST /services` options.
+        """
         cmd = [
             self.config.myst_bin,
             f"--tequilapi.address={self.config.tequilapi_host}",
@@ -123,9 +129,6 @@ class MystSidecarClient:
             f"--broker-address={self.config.broker_address}",
             f"--discovery.address={self.config.discovery_address}",
             "--discovery.type=api",
-            f"--payment.price-gib={self.config.price_per_gib:g}",
-            f"--payment.price-hour={self.config.price_per_hour:g}",
-            "--agreed-terms-and-conditions",
         ]
         if self.config.data_dir:
             cmd.append(f"--data-dir={self.config.data_dir}")

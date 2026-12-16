@@ -21,8 +21,8 @@ class TestMystSidecarAndProviderWorker(unittest.TestCase):
         cmd = client.build_daemon_command()
         self.assertIn("--broker-address=nats://10.77.0.1:4222", cmd)
         self.assertIn("--discovery.address=http://10.77.0.1:8050/api/v3", cmd)
-        self.assertIn("--payment.price-gib=0", cmd)
-        self.assertIn("--payment.price-hour=0", cmd)
+        self.assertIn("--discovery.type=api", cmd)
+        self.assertNotIn("--payment.price-gib=0", cmd)
         self.assertEqual(cmd[-1], "daemon")
 
     def test_conflict_and_dns_restore_hook_execution_order(self) -> None:

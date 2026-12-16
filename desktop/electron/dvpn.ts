@@ -124,10 +124,6 @@ export class ElectronDvpnController {
         `--broker-address=${this.brokerUrl}`,
         `--discovery.address=${this.discoveryUrl}`,
         '--discovery.type=api',
-        '--payments.price-gb=0',
-        '--payments.price-hour=0',
-        '--payment.price-gb=0',
-        '--payment.price-minute=0',
         'daemon',
       ];
       try {

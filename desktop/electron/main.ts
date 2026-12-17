@@ -521,8 +521,8 @@ function updateTrayMenu(): void {
   tray.setImage(getTrayIcon(state.connected));
   tray.setToolTip(
     state.connected
-      ? `삼천포(3004) VPN — 연결됨 (${state.assignedIp ?? ''})`
-      : '삼천포(3004) VPN — 연결 대기 중'
+      ? `3004 dVPN — 연결됨 (${state.assignedIp ?? ''})`
+      : '3004 dVPN — 연결 대기 중'
   );
 
   const updateItem: Electron.MenuItemConstructorOptions[] =
@@ -540,8 +540,8 @@ function updateTrayMenu(): void {
     ...updateItem,
     {
       label: state.connected
-        ? `● 연결됨 (${state.nodeName ?? '3004 VPN'})`
-        : '○ VPN 연결 끊김',
+        ? `● 연결됨 (${state.nodeName ?? '3004 dVPN'})`
+        : '○ dVPN 연결 끊김',
       enabled: false,
     },
     { type: 'separator' },
@@ -557,12 +557,12 @@ function updateTrayMenu(): void {
       },
     },
     {
-      label: '삼천포 VPN 창 열기',
+      label: '3004 dVPN 창 열기',
       click: () => showMainWindow(),
     },
     { type: 'separator' },
     {
-      label: '3004 VPN 완전 종료',
+      label: '3004 dVPN 완전 종료',
       click: async () => {
         isQuitting = true;
         await stopWireGuardTunnel().catch(() => undefined);
@@ -1542,7 +1542,7 @@ function createWindow(): void {
     minWidth: 840,
     minHeight: 640,
     show: !startHidden,
-    title: '3004 VPN',
+    title: '3004 dVPN',
     icon: fs.existsSync(iconCandidate) ? iconCandidate : undefined,
     backgroundColor: '#09090B',
     frame: process.platform === 'darwin',

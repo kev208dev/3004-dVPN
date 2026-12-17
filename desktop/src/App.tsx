@@ -258,7 +258,12 @@ export const App: React.FC = () => {
   const [pointsSummary, setPointsSummary] = useState<PointsSummary | null>(null);
   const [pointsModalOpen, setPointsModalOpen] = useState(false);
   const [pointsLoading, setPointsLoading] = useState(false);
+  const [homeRole, setHomeRole] = useState<'consumer' | 'provider'>('consumer');
   const [providerEndpointInput, setProviderEndpointInput] = useState('');
+  const [showAdvancedEndpoint, setShowAdvancedEndpoint] = useState(false);
+  const [providerStartedAt, setProviderStartedAt] = useState<number | null>(null);
+  const [providerUptimeSec, setProviderUptimeSec] = useState(0);
+  const [baselineIp, setBaselineIp] = useState<string | null>(null);
   const [providerState, setProviderState] = useState<ProviderRuntimeState>({
     active: false,
     starting: false,
@@ -276,8 +281,21 @@ export const App: React.FC = () => {
   useEffect(() => {
     const bridge = window.vpnDesktop;
     if (!bridge?.getProviderState || !bridge?.onProviderStateChange) return;
-    void bridge.getProviderState().then((s) => setProviderState(s)).catch(() => undefined);
-    return bridge.onProviderStateChange((next) => setProviderState(next));
+    void bridge.getProviderState().then((s) => {
+      setProviderState(s);
+      if (s.active) {
+        setHomeRole('provider');
+        setProviderStartedAt((prev) => prev ?? Date.now());
+      }
+    }).catch(() => undefined);
+    return bridge.onProviderStateChange((next) => {
+      setProviderState(next);
+      if (next.active) {
+        setProviderStartedAt((prev) => prev ?? Date.now());
+      } else {
+        setProviderStartedAt(null);
+      }
+    });
   }, []);
 
   useEffect(() => {
@@ -542,20 +560,55 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    if (!vpnState.connected && /^\d+\.\d+\.\d+\.\d+$/.test(publicIp)) {
+      setBaselineIp(publicIp);
+    }
+  }, [publicIp, vpnState.connected]);
+
+  useEffect(() => {
     const id = setInterval(() => {
       if (vpnState.connected && vpnState.connectedAt) {
         setUptimeSec(Math.floor((Date.now() - vpnState.connectedAt) / 1000));
       } else {
         setUptimeSec(0);
       }
+      if (providerState.active && providerStartedAt) {
+        setProviderUptimeSec(Math.floor((Date.now() - providerStartedAt) / 1000));
+      } else {
+        setProviderUptimeSec(0);
+      }
     }, 1000);
     return () => clearInterval(id);
-  }, [vpnState.connected, vpnState.connectedAt]);
+  }, [vpnState.connected, vpnState.connectedAt, providerState.active, providerStartedAt]);
 
-  const selectedNode = useMemo(
-    () => nodes.find((n) => n.id === settings.selectedNodeId) || nodes[0] || null,
-    [nodes, settings.selectedNodeId]
+  const visibleNodes = useMemo(() => {
+    const filtered = nodes.filter(
+      (n) => !(n.endpoint === '127.0.0.1:51820' && n.node_type !== 'p2p_provider')
+    );
+    return [...filtered].sort((a, b) => {
+      const aP2P = a.node_type === 'p2p_provider' ? 1 : 0;
+      const bP2P = b.node_type === 'p2p_provider' ? 1 : 0;
+      if (aP2P !== bP2P) return bP2P - aP2P;
+      const aMine = user && a.provider_user_id === user.id ? 1 : 0;
+      const bMine = user && b.provider_user_id === user.id ? 1 : 0;
+      if (aMine !== bMine) return aMine - bMine;
+      return (a.rtt_ms ?? 9999) - (b.rtt_ms ?? 9999);
+    });
+  }, [nodes, user]);
+
+  const onlineP2PCount = useMemo(
+    () => visibleNodes.filter((n) => n.node_type === 'p2p_provider').length,
+    [visibleNodes]
   );
+
+  const selectedNode = useMemo(() => {
+    const explicit = visibleNodes.find((n) => n.id === settings.selectedNodeId);
+    if (explicit) return explicit;
+    const otherP2P = visibleNodes.find(
+      (n) => n.node_type === 'p2p_provider' && (!user || n.provider_user_id !== user.id)
+    );
+    return otherP2P || visibleNodes[0] || null;
+  }, [visibleNodes, settings.selectedNodeId, user]);
 
   // Continuous periodic ping measurement (every 5s while visible)
   useEffect(() => {
@@ -616,10 +669,45 @@ export const App: React.FC = () => {
     [patchSettings, settings.selectedNodeId, showToast]
   );
 
+  // Auto-refresh P2P node list every 8s on Servers tab or when no node is visible yet
+  useEffect(() => {
+    if (!user || !settings.token) return;
+    const refreshSilently = async () => {
+      if (document.hidden || !settings.token) return;
+      try {
+        const list = await apiClient.listNodes(settings.apiUrl, settings.token);
+        setNodes(list);
+      } catch {
+        // ignore transient poll error
+      }
+    };
+    const timer = window.setInterval(() => {
+      if (nav === 'servers' || visibleNodes.length === 0) {
+        void refreshSilently();
+      }
+    }, 8000);
+    return () => window.clearInterval(timer);
+  }, [user, settings.apiUrl, settings.token, nav, visibleNodes.length]);
+
+  useEffect(() => {
+    if (!user || !settings.token) return;
+    const t = window.setTimeout(() => {
+      if (settings.token) {
+        void apiClient.listNodes(settings.apiUrl, settings.token).then(setNodes).catch(() => undefined);
+      }
+    }, 1500);
+    return () => window.clearTimeout(t);
+  }, [providerState.active, user, settings.apiUrl, settings.token]);
+
   const handleConnect = useCallback(
     async (overrideNode?: VpnNode) => {
-      const target = overrideNode || selectedNode || FALLBACK_HOME_NODE;
-      if (!target || !settings.token) return;
+      const target = overrideNode || selectedNode;
+      if (!settings.token) return;
+      if (!target) {
+        showToast('현재 온라인 P2P 노드가 없습니다. 상대 PC에서 [내 IP 공유]를 먼저 켜주세요.');
+        setNav('servers');
+        return;
+      }
       if (providerState.active || providerState.starting) {
         showToast('Provider 공유 모드가 켜져 있습니다. 먼저 공유 모드를 끄고 연결해 주세요.');
         return;
@@ -962,8 +1050,8 @@ export const App: React.FC = () => {
       icon: React.ReactNode;
     }> = [
       { id: 'connect', label: '연결', icon: <ShieldCheckIcon size={14} /> },
+      { id: 'servers', label: 'P2P 노드', icon: <GlobeIcon size={14} /> },
       { id: 'devices', label: '내 기기', icon: <DevicesIcon size={14} /> },
-      { id: 'servers', label: '서버 목록', icon: <GlobeIcon size={14} /> },
       { id: 'settings', label: '환경설정', icon: <SlidersIcon size={14} /> },
     ];
     if (user?.role === 'admin') {
@@ -979,14 +1067,20 @@ export const App: React.FC = () => {
           <div className="titlebar-left">
             <div className="titlebar-brand">
               <BrandShieldLogo size={17} />
-              <ShinyText text="3004 VPN" speed={5} />
+              <ShinyText text="3004 dVPN" speed={5} />
             </div>
             {user && (
               <span
-                className={`status-dot ${vpnState.connected ? 'online' : ''}`}
-                title={vpnState.connected ? 'VPN 연결됨' : '연결 해제됨'}
+                className={`status-dot ${vpnState.connected || providerState.active ? 'online' : ''}`}
+                title={
+                  providerState.active
+                    ? 'Provider 공유 활성'
+                    : vpnState.connected
+                    ? 'dVPN 연결됨'
+                    : '연결 대기 중'
+                }
                 style={
-                  vpnState.connecting
+                  vpnState.connecting || providerState.starting
                     ? { background: 'var(--accent-amber)', boxShadow: '0 0 8px rgba(245,158,11,0.75)' }
                     : undefined
                 }
@@ -1176,10 +1270,10 @@ export const App: React.FC = () => {
                 <BrandShieldLogo size={36} />
                 <div>
                   <div style={{ fontSize: 17, fontWeight: 700, letterSpacing: '-0.02em' }}>
-                    3004 VPN 시작하기
+                    3004 dVPN 시작하기
                   </div>
                   <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
-                    먼저 컨트롤 서버 주소를 확인합니다.
+                    라즈베리파이 dVPN 중앙 서버 주소(HTTPS 또는 LAN :8100)를 확인합니다.
                   </div>
                 </div>
               </div>
@@ -1416,287 +1510,518 @@ export const App: React.FC = () => {
 
                 <section className="hero-card">
                   <Aurora
-                    colorStops={auroraStops}
-                    amplitude={vpnState.connecting ? 1.25 : 0.85}
+                    colorStops={
+                      homeRole === 'provider' && providerState.active
+                        ? ['#14532d', '#22c55e', '#10b981']
+                        : auroraStops
+                    }
+                    amplitude={vpnState.connecting || providerState.starting ? 1.25 : 0.85}
                     blend={0.6}
-                    speed={vpnState.connecting ? 1.15 : 0.48}
-                    style={{ opacity: vpnState.connected ? 0.34 : 0.24 }}
+                    speed={vpnState.connecting || providerState.starting ? 1.15 : 0.48}
+                    style={{ opacity: vpnState.connected || providerState.active ? 0.34 : 0.24 }}
                   />
-                  <div className={`tunnel-badge ${vpnState.connected ? 'active' : ''}`} style={{ position: 'relative', zIndex: 1 }}>
-                    <span className={`status-dot ${vpnState.connected ? 'online' : ''}`} />
-                    <ShinyText
-                      text={
-                        vpnState.connecting
-                          ? vpnState.statusMessage || '터널 협상 중'
-                          : vpnState.connected
-                          ? 'WireGuard 암호화 활성'
-                          : '연결 해제됨'
-                      }
-                      tone={vpnState.connecting ? 'amber' : vpnState.connected ? 'green' : 'default'}
-                      speed={vpnState.connecting ? 1.8 : 3.8}
-                    />
-                  </div>
 
-                  <div className="power-button-outer">
+                  <div className="role-switcher" style={{ position: 'relative', zIndex: 1 }}>
                     <button
                       type="button"
-                      aria-busy={vpnState.connecting}
-                      aria-label={
-                        vpnState.connecting
-                          ? 'VPN 연결 협상 중'
-                          : vpnState.connected
-                          ? 'VPN 연결 해제'
-                          : 'VPN 연결 시작'
-                      }
-                      className={`power-electric-btn ${
-                        vpnState.connecting
-                          ? 'connecting'
-                          : vpnState.connected
-                          ? 'connected'
-                          : ''
-                      }`}
-                      onClick={() => {
-                        if (vpnState.connecting) return;
-                        if (vpnState.connected) {
-                          void handleDisconnect();
-                        } else {
-                          void handleConnect();
-                        }
-                      }}
+                      className={`role-tab consumer ${homeRole === 'consumer' ? 'active' : ''}`}
+                      onClick={() => setHomeRole('consumer')}
                     >
-                      <ElectricLogo
-                        src={POWER_ELECTRIC_SVG}
-                        color={
-                          vpnState.connecting
-                            ? '#fef08a'
-                            : vpnState.connected
-                            ? '#bbf7d0'
-                            : '#ecc7ff'
-                        }
-                        glowColor={
-                          vpnState.connecting
-                            ? '#f59e0b'
-                            : vpnState.connected
-                            ? '#22c55e'
-                            : '#ad6dff'
-                        }
-                        scale={0.62}
-                        intensity={vpnState.connecting ? 1.2 : vpnState.connected ? 1.15 : 0.92}
-                        glow={vpnState.connecting ? 1.2 : vpnState.connected ? 1.15 : 0.85}
-                        thickness={vpnState.connected ? 1.65 : 1.4}
-                        strands={vpnState.connecting ? 5 : vpnState.connected ? 4 : 3}
-                        bend={vpnState.connecting ? 0.85 : 0.55}
-                        crackle={vpnState.connecting ? 2.0 : vpnState.connected ? 1.55 : 1.2}
-                        arcs={vpnState.connecting ? 1.6 : vpnState.connected ? 1.1 : 0.55}
-                        flicker={vpnState.connecting ? 0.75 : 0.5}
-                        fill={vpnState.connected ? 0.25 : 0.08}
-                        speed={vpnState.connecting ? 4.2 : vpnState.connected ? 2.6 : 1.7}
-                        interactive={true}
-                        cursorIntensity={0.85}
-                        cursorRadius={90}
-                        theme="dark"
-                      />
+                      {vpnState.connected && <span className="role-tab-dot" />}
+                      <span>P2P 연결 (Consumer)</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`role-tab provider ${homeRole === 'provider' ? 'active' : ''}`}
+                      onClick={() => setHomeRole('provider')}
+                    >
+                      {providerState.active && <span className="role-tab-dot" />}
+                      <span>내 IP 공유 (Provider)</span>
                     </button>
                   </div>
 
-                  <div
-                    className={`power-status-caption ${
-                      vpnState.connecting
-                        ? 'connecting'
-                        : vpnState.connected
-                        ? 'connected'
-                        : ''
-                    }`}
-                  >
-                    {vpnState.connecting
-                      ? vpnState.statusMessage || 'CONNECTING...'
-                      : vpnState.connected
-                      ? 'CONNECTED · 클릭하여 해제'
-                      : 'DISCONNECTED · 클릭하여 연결'}
-                  </div>
+                  {homeRole === 'consumer' ? (
+                    <>
+                      <div className={`tunnel-badge ${vpnState.connected ? 'active' : ''}`} style={{ position: 'relative', zIndex: 1 }}>
+                        <span className={`status-dot ${vpnState.connected ? 'online' : ''}`} />
+                        <ShinyText
+                          text={
+                            vpnState.connecting
+                              ? vpnState.statusMessage || '터널 협상 중'
+                              : vpnState.connected
+                              ? 'WireGuard P2P 암호화 활성'
+                              : providerState.active
+                              ? '현재 내 IP 공유 중 (공유 종료 후 연결 가능)'
+                              : '연결 대기 중'
+                          }
+                          tone={
+                            vpnState.connecting || providerState.active
+                              ? 'amber'
+                              : vpnState.connected
+                              ? 'green'
+                              : 'default'
+                          }
+                          speed={vpnState.connecting ? 1.8 : 3.8}
+                        />
+                      </div>
 
-                  <div
-                    className="mono"
-                    style={{
-                      marginTop: 8,
-                      fontSize: 18,
-                      fontWeight: 500,
-                      color: vpnState.connected ? 'var(--text-primary)' : 'var(--text-muted)',
-                    }}
-                  >
-                    {formatDuration(uptimeSec)}
-                  </div>
+                      <div className="power-button-outer">
+                        <button
+                          type="button"
+                          aria-busy={vpnState.connecting}
+                          aria-label={
+                            vpnState.connecting
+                              ? 'dVPN 연결 협상 중'
+                              : vpnState.connected
+                              ? 'dVPN 연결 해제'
+                              : 'dVPN 연결 시작'
+                          }
+                          className={`power-electric-btn ${
+                            vpnState.connecting
+                              ? 'connecting'
+                              : vpnState.connected
+                              ? 'connected'
+                              : ''
+                          }`}
+                          onClick={() => {
+                            if (vpnState.connecting) return;
+                            if (vpnState.connected) {
+                              void handleDisconnect();
+                            } else {
+                              void handleConnect();
+                            }
+                          }}
+                        >
+                          <ElectricLogo
+                            src={POWER_ELECTRIC_SVG}
+                            color={
+                              vpnState.connecting
+                                ? '#fef08a'
+                                : vpnState.connected
+                                ? '#bbf7d0'
+                                : '#ecc7ff'
+                            }
+                            glowColor={
+                              vpnState.connecting
+                                ? '#f59e0b'
+                                : vpnState.connected
+                                ? '#22c55e'
+                                : '#ad6dff'
+                            }
+                            scale={0.62}
+                            intensity={vpnState.connecting ? 1.2 : vpnState.connected ? 1.15 : 0.92}
+                            glow={vpnState.connecting ? 1.2 : vpnState.connected ? 1.15 : 0.85}
+                            thickness={vpnState.connected ? 1.65 : 1.4}
+                            strands={vpnState.connecting ? 5 : vpnState.connected ? 4 : 3}
+                            bend={vpnState.connecting ? 0.85 : 0.55}
+                            crackle={vpnState.connecting ? 2.0 : vpnState.connected ? 1.55 : 1.2}
+                            arcs={vpnState.connecting ? 1.6 : vpnState.connected ? 1.1 : 0.55}
+                            flicker={vpnState.connecting ? 0.75 : 0.5}
+                            fill={vpnState.connected ? 0.25 : 0.08}
+                            speed={vpnState.connecting ? 4.2 : vpnState.connected ? 2.6 : 1.7}
+                            interactive={true}
+                            cursorIntensity={0.85}
+                            cursorRadius={90}
+                            theme="dark"
+                          />
+                        </button>
+                      </div>
 
-                  <StarBorder
-                    className="selected-server-star"
-                    color={vpnState.connected ? '#22c55e' : '#ad6dff'}
-                    speed={vpnState.connected ? '4s' : '6s'}
-                    innerClassName="selected-server-strip-inner"
-                    onClick={() => setNav('servers')}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
-                      <RegionCodeBadge region={selectedNode?.region || 'KR'} />
-                      <div>
-                        <div style={{ fontSize: 13, fontWeight: 600 }}>
-                          {selectedNode?.name || '노드 선택'}
+                      <div
+                        className={`power-status-caption ${
+                          vpnState.connecting
+                            ? 'connecting'
+                            : vpnState.connected
+                            ? 'connected'
+                            : ''
+                        }`}
+                      >
+                        {vpnState.connecting
+                          ? vpnState.statusMessage || 'CONNECTING...'
+                          : vpnState.connected
+                          ? 'CONNECTED · 클릭하여 해제'
+                          : providerState.active
+                          ? 'PROVIDER ACTIVE · 공유 모드 종료 후 연결'
+                          : 'DISCONNECTED · 클릭하여 연결'}
+                      </div>
+
+                      <div
+                        className="mono"
+                        style={{
+                          marginTop: 6,
+                          fontSize: 18,
+                          fontWeight: 500,
+                          color: vpnState.connected ? 'var(--text-primary)' : 'var(--text-muted)',
+                        }}
+                      >
+                        {formatDuration(uptimeSec)}
+                      </div>
+
+                      <StarBorder
+                        className="selected-server-star"
+                        color={vpnState.connected ? '#22c55e' : '#ad6dff'}
+                        speed={vpnState.connected ? '4s' : '6s'}
+                        innerClassName="selected-server-strip-inner"
+                        onClick={() => setNav('servers')}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
+                          <RegionCodeBadge region={selectedNode?.region || 'KR'} />
+                          <div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600 }}>
+                              <span>{selectedNode?.name || '온라인 P2P 노드 없음'}</span>
+                              {selectedNode && user && selectedNode.provider_user_id === user.id && (
+                                <span className="node-type-badge mine">내 노드</span>
+                              )}
+                            </div>
+                            <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                              {vpnState.connected && vpnState.assignedIp ? (
+                                <>
+                                  내부 할당 <DecryptedText text={vpnState.assignedIp} speed={26} />
+                                </>
+                              ) : selectedNode ? (
+                                selectedNode.endpoint || selectedNode.host
+                              ) : (
+                                '상대 PC에서 [내 IP 공유]를 켜주세요'
+                              )}
+                            </div>
+                          </div>
                         </div>
-                        <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                          {vpnState.connected && vpnState.assignedIp ? (
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <span className="node-type-badge p2p">온라인 P2P {onlineP2PCount}개</span>
+                          {selectedNode && (
                             <>
-                              내부 할당 <DecryptedText text={vpnState.assignedIp} speed={26} />
+                              <SignalBars
+                                ms={
+                                  selectedNode.node_type === 'p2p_provider' && typeof selectedNode.rtt_ms === 'number'
+                                    ? Math.round(selectedNode.rtt_ms)
+                                    : pings[selectedNode.id]
+                                }
+                              />
+                              <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                                {selectedNode.node_type === 'p2p_provider' && typeof selectedNode.rtt_ms === 'number' ? (
+                                  <CountUp to={Math.round(selectedNode.rtt_ms)} suffix=" ms" duration={360} />
+                                ) : typeof pings[selectedNode.id] === 'number' ? (
+                                  <CountUp to={pings[selectedNode.id] as number} suffix=" ms" duration={360} />
+                                ) : (
+                                  '—'
+                                )}
+                              </span>
                             </>
-                          ) : (
-                            selectedNode?.host || '—'
+                          )}
+                          <ChevronRightIcon size={15} />
+                        </div>
+                      </StarBorder>
+                    </>
+                  ) : (
+                    <>
+                      <div className={`tunnel-badge ${providerState.active ? 'active' : ''}`} style={{ position: 'relative', zIndex: 1 }}>
+                        <span className={`status-dot ${providerState.active ? 'online' : ''}`} />
+                        <ShinyText
+                          text={
+                            providerState.starting
+                              ? 'WireGuard Provider & NAT 시작 중'
+                              : providerState.active
+                              ? '내 IP 공유 활성 · 방화벽 가드 보호 중'
+                              : vpnState.connected
+                              ? 'VPN 연결 해제 후 공유 가능'
+                              : '내 IP 공유 대기 중 (SMTP·토렌트 자동 차단)'
+                          }
+                          tone={
+                            providerState.starting || vpnState.connected
+                              ? 'amber'
+                              : providerState.active
+                              ? 'green'
+                              : 'default'
+                          }
+                          speed={providerState.starting ? 1.8 : 3.8}
+                        />
+                      </div>
+
+                      <div className="power-button-outer">
+                        <button
+                          type="button"
+                          aria-busy={providerState.starting}
+                          aria-label={
+                            providerState.starting
+                              ? 'Provider 공유 시작 중'
+                              : providerState.active
+                              ? '내 IP 공유 종료'
+                              : '내 IP 공유 시작'
+                          }
+                          className={`power-electric-btn ${
+                            providerState.starting
+                              ? 'connecting'
+                              : providerState.active
+                              ? 'connected'
+                              : ''
+                          }`}
+                          onClick={() => {
+                            if (providerState.starting) return;
+                            void handleToggleProvider(!providerState.active);
+                          }}
+                        >
+                          <ElectricLogo
+                            src={POWER_ELECTRIC_SVG}
+                            color={
+                              providerState.starting
+                                ? '#fef08a'
+                                : providerState.active
+                                ? '#bbf7d0'
+                                : '#a7f3d0'
+                            }
+                            glowColor={
+                              providerState.starting
+                                ? '#f59e0b'
+                                : providerState.active
+                                ? '#22c55e'
+                                : '#10b981'
+                            }
+                            scale={0.62}
+                            intensity={providerState.starting ? 1.2 : providerState.active ? 1.15 : 0.92}
+                            glow={providerState.starting ? 1.2 : providerState.active ? 1.15 : 0.85}
+                            thickness={providerState.active ? 1.65 : 1.4}
+                            strands={providerState.starting ? 5 : providerState.active ? 4 : 3}
+                            bend={providerState.starting ? 0.85 : 0.55}
+                            crackle={providerState.starting ? 2.0 : providerState.active ? 1.55 : 1.2}
+                            arcs={providerState.starting ? 1.6 : providerState.active ? 1.1 : 0.55}
+                            flicker={providerState.starting ? 0.75 : 0.5}
+                            fill={providerState.active ? 0.25 : 0.08}
+                            speed={providerState.starting ? 4.2 : providerState.active ? 2.6 : 1.7}
+                            interactive={true}
+                            cursorIntensity={0.85}
+                            cursorRadius={90}
+                            theme="dark"
+                          />
+                        </button>
+                      </div>
+
+                      <div
+                        className={`power-status-caption ${
+                          providerState.starting
+                            ? 'connecting'
+                            : providerState.active
+                            ? 'connected'
+                            : ''
+                        }`}
+                      >
+                        {providerState.starting
+                          ? 'STARTING PROVIDER...'
+                          : providerState.active
+                          ? 'SHARING · 클릭하여 공유 종료'
+                          : 'READY · 클릭하여 내 IP 공유 시작'}
+                      </div>
+
+                      <div
+                        className="mono"
+                        style={{
+                          marginTop: 6,
+                          fontSize: 18,
+                          fontWeight: 500,
+                          color: providerState.active ? 'var(--text-primary)' : 'var(--text-muted)',
+                        }}
+                      >
+                        {formatDuration(providerUptimeSec)}
+                      </div>
+
+                      <StarBorder
+                        className="selected-server-star"
+                        color={providerState.active ? '#22c55e' : '#10b981'}
+                        speed={providerState.active ? '4s' : '6s'}
+                        innerClassName="selected-server-strip-inner"
+                        onClick={() => {
+                          if (providerState.endpoint) {
+                            void navigator.clipboard.writeText(providerState.endpoint);
+                            showToast(`엔드포인트(${providerState.endpoint})를 복사했습니다.`);
+                          }
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
+                          <RegionCodeBadge region="KR" />
+                          <div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600 }}>
+                              <span>{settings.deviceName} (P2P)</span>
+                              <span
+                                className={`node-type-badge ${
+                                  providerState.firewallActive ? 'guard-on' : 'guard-off'
+                                }`}
+                              >
+                                {providerState.firewallActive ? '방화벽 가드 활성' : '방화벽 대기'}
+                              </span>
+                            </div>
+                            <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                              {providerState.active && providerState.endpoint
+                                ? `엔드포인트 ${providerState.endpoint} (클릭하여 복사)`
+                                : '공유 시작 시 WireGuard 51821/udp + NAT 자동 활성화'}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          {providerState.active && (
+                            <span
+                              className={`node-type-badge ${
+                                providerState.upnpMapped ? 'guard-on' : 'mine'
+                              }`}
+                            >
+                              {providerState.upnpMapped ? 'UPnP 자동 개방 ✓' : 'UPnP 미감지'}
+                            </span>
                           )}
                         </div>
-                      </div>
-                    </div>
-
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                      <SignalBars ms={selectedNode ? pings[selectedNode.id] : null} />
-                      <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                        {selectedNode && typeof pings[selectedNode.id] === 'number' ? (
-                          <CountUp to={pings[selectedNode.id] as number} suffix=" ms" duration={360} />
-                        ) : (
-                          '—'
-                        )}
-                      </span>
-                      <ChevronRightIcon size={15} />
-                    </div>
-                  </StarBorder>
+                      </StarBorder>
+                    </>
+                  )}
                 </section>
 
-                <section className="telemetry-grid">
-                  <SpotlightCard className="metric-card" spotlightColor={spotlightAccent}>
-                    <div className="metric-head">
-                      <span>외부 공인 IPv4</span>
-                      <button
-                        type="button"
-                        className="icon-action-btn"
-                        disabled={ipRefreshing}
-                        onClick={() => refreshPublicIp(settings.apiUrl, true)}
-                        title="공인 IP 다시 확인"
-                      >
-                        <RefreshIcon size={13} spinning={ipRefreshing} />
-                      </button>
-                    </div>
-                    <div
-                      className="metric-val mono"
-                      style={{ opacity: ipRefreshing ? 0.5 : 1, transition: 'opacity 0.15s ease' }}
-                    >
-                      <DecryptedText text={publicIp} speed={28} />
-                    </div>
-                    <div className="metric-sub">
-                      {settings.tunnelMode === 'full' ? '전체 트래픽 라우팅' : '내부망 분할 라우팅'}
-                    </div>
-                  </SpotlightCard>
-
-                  <SpotlightCard className="metric-card" spotlightColor={spotlightAccent}>
-                    <div className="metric-head">
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                        <ArrowDownIcon size={12} /> 다운로드
-                      </span>
-                      <svg width="64" height="18" viewBox="0 0 120 28">
-                        <path
-                          d={sparklinePath}
-                          fill="none"
-                          stroke="#22c55e"
-                          strokeWidth="2"
-                        />
-                      </svg>
-                    </div>
-                    <div className="metric-val mono">{formatSpeed(vpnState.rxSpeedBps)}</div>
-                    <div className="metric-sub mono">누적 {formatBytes(vpnState.rxBytes)}</div>
-                  </SpotlightCard>
-
-                  <SpotlightCard className="metric-card" spotlightColor={spotlightAccent}>
-                    <div className="metric-head">
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                        <ArrowUpIcon size={12} /> 업로드
-                      </span>
-                    </div>
-                    <div className="metric-val mono">{formatSpeed(vpnState.txSpeedBps)}</div>
-                    <div className="metric-sub mono">누적 {formatBytes(vpnState.txBytes)}</div>
-                  </SpotlightCard>
-                </section>
-
-                <SpotlightCard
-                  className={`provider-card ${providerState.active ? 'active' : ''}`}
-                  spotlightColor={
-                    providerState.active ? 'rgba(34, 197, 94, 0.2)' : 'rgba(173, 109, 255, 0.16)'
-                  }
-                >
-                  <div className="provider-card-head">
-                    <div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <span style={{ fontSize: 13.5, fontWeight: 600 }}>
-                          Provider 공유 모드 (dVPN)
+                {homeRole === 'consumer' ? (
+                  <section className="telemetry-grid">
+                    <SpotlightCard className="metric-card" spotlightColor={spotlightAccent}>
+                      <div className="metric-head">
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          <span>외부 공인 IPv4</span>
+                          {vpnState.connected &&
+                            baselineIp &&
+                            /^\d+\.\d+\.\d+\.\d+$/.test(publicIp) &&
+                            publicIp !== baselineIp && (
+                              <span className="node-type-badge ip-swapped">IP 교체됨 ✓</span>
+                            )}
                         </span>
-                        <span
-                          className={`node-type-badge ${
-                            providerState.firewallActive ? 'guard-on' : 'guard-off'
-                          }`}
+                        <button
+                          type="button"
+                          className="icon-action-btn"
+                          disabled={ipRefreshing}
+                          onClick={() => refreshPublicIp(settings.apiUrl, true)}
+                          title="공인 IP 다시 확인"
                         >
-                          {providerState.firewallActive ? '방화벽 가드 활성' : '방화벽 대기'}
+                          <RefreshIcon size={13} spinning={ipRefreshing} />
+                        </button>
+                      </div>
+                      <div
+                        className="metric-val mono"
+                        style={{ opacity: ipRefreshing ? 0.5 : 1, transition: 'opacity 0.15s ease' }}
+                      >
+                        <DecryptedText text={publicIp} speed={28} />
+                      </div>
+                      <div className="metric-sub mono">
+                        {vpnState.connected && baselineIp && publicIp !== baselineIp
+                          ? `원래 IP ${baselineIp} → 교체됨`
+                          : settings.tunnelMode === 'full'
+                          ? '전체 트래픽 라우팅'
+                          : '내부망 분할 라우팅'}
+                      </div>
+                    </SpotlightCard>
+
+                    <SpotlightCard className="metric-card" spotlightColor={spotlightAccent}>
+                      <div className="metric-head">
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                          <ArrowDownIcon size={12} /> 다운로드
+                        </span>
+                        <svg width="64" height="18" viewBox="0 0 120 28">
+                          <path
+                            d={sparklinePath}
+                            fill="none"
+                            stroke="#22c55e"
+                            strokeWidth="2"
+                          />
+                        </svg>
+                      </div>
+                      <div className="metric-val mono">{formatSpeed(vpnState.rxSpeedBps)}</div>
+                      <div className="metric-sub mono">누적 {formatBytes(vpnState.rxBytes)}</div>
+                    </SpotlightCard>
+
+                    <SpotlightCard className="metric-card" spotlightColor={spotlightAccent}>
+                      <div className="metric-head">
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                          <ArrowUpIcon size={12} /> 업로드
                         </span>
                       </div>
-                      <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 3 }}>
-                        내 PC를 P2P 노드로 공유해 포인트를 적립합니다. (SMTP·토렌트 아웃바운드 자동 차단)
-                      </div>
-                    </div>
-                    <SwitchToggle
-                      checked={providerState.active}
-                      onChange={(next) => {
-                        if (!providerState.starting) {
-                          void handleToggleProvider(next);
-                        }
-                      }}
-                    />
-                  </div>
+                      <div className="metric-val mono">{formatSpeed(vpnState.txSpeedBps)}</div>
+                      <div className="metric-sub mono">누적 {formatBytes(vpnState.txBytes)}</div>
+                    </SpotlightCard>
+                  </section>
+                ) : (
+                  <>
+                    <section className="telemetry-grid">
+                      <SpotlightCard className="metric-card" spotlightColor="rgba(34, 197, 94, 0.16)">
+                        <div className="metric-head">
+                          <span>연결 소비자</span>
+                        </div>
+                        <div className="metric-val mono">{providerState.activeSessions}명</div>
+                        <div className="metric-sub">
+                          {providerState.firewallActive ? 'SMTP·토렌트 아웃바운드 차단 중' : '공유 대기 중'}
+                        </div>
+                      </SpotlightCard>
 
-                  {!providerState.active && (
-                    <div style={{ marginTop: 10 }}>
-                      <input
-                        className="input mono"
-                        style={{ fontSize: 11.5, padding: '7px 10px' }}
-                        placeholder="외부 UDP 주소 직접 지정 (선택 · 비우면 공인 IP:51821 + UPnP 자동 감지, 예: xxx.ply.gg:12345)"
-                        value={providerEndpointInput}
-                        disabled={providerState.starting}
-                        onChange={(e) => setProviderEndpointInput(e.target.value)}
-                      />
-                    </div>
-                  )}
-
-                  {providerState.active && (
-                    <div className="provider-stats-row">
-                      {providerState.endpoint && (
-                        <span className="provider-stat-pill">
-                          엔드포인트 <strong className="mono">{providerState.endpoint}</strong>
-                          {providerState.upnpMapped ? ' (UPnP ✓)' : ''}
-                        </span>
-                      )}
-                      <span className="provider-stat-pill">
-                        연결 소비자 <strong className="mono">{providerState.activeSessions}명</strong>
-                      </span>
-                      <span className="provider-stat-pill">
-                        공유 트래픽{' '}
-                        <strong className="mono">
+                      <SpotlightCard className="metric-card" spotlightColor="rgba(34, 197, 94, 0.16)">
+                        <div className="metric-head">
+                          <span>공유 트래픽</span>
+                        </div>
+                        <div className="metric-val mono">
                           {(providerState.sharedBytes / (1024 * 1024)).toFixed(2)} MB
-                        </strong>
-                      </span>
-                      <span className="provider-stat-pill earned">
-                        적립{' '}
-                        <strong className="mono">+{providerState.earnedPoints.toFixed(2)} P</strong>
-                      </span>
-                    </div>
-                  )}
+                        </div>
+                        <div className="metric-sub mono">WireGuard · 10.182.0.1/24</div>
+                      </SpotlightCard>
 
-                  {providerState.lastError && (
-                    <div className="probe-banner err" style={{ marginTop: 10 }}>
-                      {providerState.lastError}
-                    </div>
-                  )}
-                </SpotlightCard>
+                      <SpotlightCard
+                        className="metric-card"
+                        spotlightColor="rgba(173, 109, 255, 0.2)"
+                        onClick={() => {
+                          setPointsModalOpen(true);
+                          if (settings.token) {
+                            void refreshPoints(settings.apiUrl, settings.token, false);
+                          }
+                        }}
+                      >
+                        <div className="metric-head">
+                          <span>적립 포인트</span>
+                        </div>
+                        <div className="metric-val mono" style={{ color: '#86efac' }}>
+                          +{providerState.earnedPoints.toFixed(2)} P
+                        </div>
+                        <div className="metric-sub">클릭하여 실시간 원장 보기</div>
+                      </SpotlightCard>
+                    </section>
+
+                    {!providerState.active && (
+                      <div className="provider-adv-box">
+                        <button
+                          type="button"
+                          className="provider-adv-toggle"
+                          onClick={() => setShowAdvancedEndpoint((v) => !v)}
+                        >
+                          <span>{showAdvancedEndpoint ? '▾' : '▸'}</span>
+                          <span>고급: 외부 UDP 주소 직접 지정 (playit.gg 무료 UDP / 수동 포트포워딩)</span>
+                        </button>
+                        {showAdvancedEndpoint && (
+                          <div style={{ marginTop: 8 }}>
+                            <input
+                              className="input mono"
+                              style={{ fontSize: 11.5, padding: '7px 10px' }}
+                              placeholder="비우면 공인 IP:51821 + UPnP 자동 감지 (예: xxx.gl.at.ply.gg:12345)"
+                              value={providerEndpointInput}
+                              disabled={providerState.starting}
+                              onChange={(e) => setProviderEndpointInput(e.target.value)}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {providerState.active && !providerState.upnpMapped && !providerEndpointInput.trim() && (
+                      <div className="probe-banner checking" style={{ marginTop: 10 }}>
+                        UPnP가 감지되지 않았습니다. 친구 PC에서 연결 후 인터넷이 안 되면 집 공유기에서{' '}
+                        <strong className="mono">UDP 51821</strong> 포트포워딩을 열거나, 공유를 끄고 고급 설정에{' '}
+                        <strong className="mono">playit.gg 무료 UDP</strong> 주소를 입력해 주세요.
+                      </div>
+                    )}
+
+                    {providerState.lastError && (
+                      <div className="probe-banner err" style={{ marginTop: 10 }}>
+                        {providerState.lastError}
+                      </div>
+                    )}
+                  </>
+                )}
               </AnimatedContent>
             )}
 
@@ -1894,10 +2219,10 @@ export const App: React.FC = () => {
                 >
                   <div>
                     <div className="section-title">
-                      <ShinyText text="VPN 게이트웨이" speed={5} />
+                      <ShinyText text="P2P dVPN 노드" speed={5} />
                     </div>
                     <div className="section-desc" style={{ marginBottom: 0 }}>
-                      연결할 리전 노드를 선택하면 즉시 라우팅이 전환됩니다.
+                      현재 공유 중인 P2P 노드가 8초마다 자동 갱신됩니다. 연결할 상대 노드를 선택하세요.
                     </div>
                   </div>
                   <button
@@ -1909,65 +2234,83 @@ export const App: React.FC = () => {
                     }
                   >
                     <RefreshIcon spinning={pingingNodes} />
-                    <span>{pingingNodes ? '측정 중...' : '지연시간 재측정'}</span>
+                    <span>{pingingNodes ? '갱신 중...' : '노드 새로고침'}</span>
                   </button>
                 </div>
 
-                {nodes.map((node, idx) => {
-                  const active = selectedNode?.id === node.id;
-                  const isP2P = node.node_type === 'p2p_provider';
-                  const measuredMs = pings[node.id];
-                  const displayMs =
-                    typeof node.rtt_ms === 'number' && isP2P
-                      ? Math.round(node.rtt_ms)
-                      : measuredMs;
-                  return (
-                    <AnimatedContent key={node.id} delay={idx * 45}>
-                      <SpotlightCard
-                        spotlightColor={active ? 'rgba(34, 197, 94, 0.18)' : spotlightAccent}
-                        className={`server-item ${active ? 'active' : ''}`}
-                        onClick={async () => {
-                          await patchSettings({ selectedNodeId: node.id });
-                          setNav('connect');
-                          if (vpnState.connected) {
-                            await handleConnect(node);
-                          }
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                          <RegionCodeBadge region={node.region} />
-                          <div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-                              <span style={{ fontWeight: 600, fontSize: 13.5 }}>{node.name}</span>
-                              <span className={`node-type-badge ${isP2P ? 'p2p' : 'cloud'}`}>
-                                {isP2P ? 'P2P Node' : 'Cloud Gateway'}
-                              </span>
-                            </div>
-                            <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
-                              {isP2P && typeof node.bandwidth_down_mbps === 'number'
-                                ? `↓ ${node.bandwidth_down_mbps.toFixed(0)} Mbps · ↑ ${(node.bandwidth_up_mbps ?? 0).toFixed(0)} Mbps${
-                                    typeof node.packet_loss_pct === 'number'
-                                      ? ` · 손실 ${node.packet_loss_pct.toFixed(1)}%`
-                                      : ''
-                                  }`
-                                : node.endpoint}
+                {visibleNodes.length === 0 ? (
+                  <div className="empty-nodes-card">
+                    <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 6 }}>
+                      현재 온라인 P2P 노드가 없습니다
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 14 }}>
+                      친구 PC에서 [내 IP 공유 (Provider)] 전원 버튼을 켜면 몇 초 안에 여기에 자동으로 나타납니다.
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-subtle"
+                      onClick={() => {
+                        setHomeRole('provider');
+                        setNav('connect');
+                      }}
+                    >
+                      내 IP 공유하러 가기
+                    </button>
+                  </div>
+                ) : (
+                  visibleNodes.map((node, idx) => {
+                    const active = selectedNode?.id === node.id;
+                    const isP2P = node.node_type === 'p2p_provider';
+                    const isMine = Boolean(user && node.provider_user_id === user.id);
+                    const measuredMs = pings[node.id];
+                    const displayMs =
+                      typeof node.rtt_ms === 'number' && isP2P
+                        ? Math.round(node.rtt_ms)
+                        : measuredMs;
+                    return (
+                      <AnimatedContent key={node.id} delay={idx * 45}>
+                        <SpotlightCard
+                          spotlightColor={active ? 'rgba(34, 197, 94, 0.18)' : spotlightAccent}
+                          className={`server-item ${active ? 'active' : ''}`}
+                          onClick={async () => {
+                            await patchSettings({ selectedNodeId: node.id });
+                            setHomeRole('consumer');
+                            setNav('connect');
+                            if (vpnState.connected) {
+                              await handleConnect(node);
+                            }
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                            <RegionCodeBadge region={node.region} />
+                            <div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                                <span style={{ fontWeight: 600, fontSize: 13.5 }}>{node.name}</span>
+                                <span className={`node-type-badge ${isP2P ? 'p2p' : 'cloud'}`}>
+                                  {isP2P ? 'P2P Node' : 'Cloud Gateway'}
+                                </span>
+                                {isMine && <span className="node-type-badge mine">내 노드</span>}
+                              </div>
+                              <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
+                                {isP2P ? `${node.endpoint} · 손실 ${(node.packet_loss_pct ?? 0).toFixed(1)}%` : node.endpoint}
+                              </div>
                             </div>
                           </div>
-                        </div>
 
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                          <SignalBars ms={displayMs} />
-                          <span
-                            className="mono"
-                            style={{ width: 52, textAlign: 'right', fontSize: 12, color: 'var(--text-secondary)' }}
-                          >
-                            {pingingNodes && !isP2P ? '...' : displayMs != null ? `${displayMs} ms` : '—'}
-                          </span>
-                        </div>
-                      </SpotlightCard>
-                    </AnimatedContent>
-                  );
-                })}
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                            <SignalBars ms={displayMs} />
+                            <span
+                              className="mono"
+                              style={{ width: 52, textAlign: 'right', fontSize: 12, color: 'var(--text-secondary)' }}
+                            >
+                              {pingingNodes && !isP2P ? '...' : displayMs != null ? `${displayMs} ms` : '—'}
+                            </span>
+                          </div>
+                        </SpotlightCard>
+                      </AnimatedContent>
+                    );
+                  })
+                )}
               </AnimatedContent>
             )}
 

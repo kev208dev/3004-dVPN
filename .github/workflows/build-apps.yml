@@ -115,7 +115,7 @@ jobs:
     name: Publish Latest GitHub Release
     runs-on: ubuntu-latest
     needs: [desktop-windows, desktop-macos, mobile-android]
-    if: github.ref == 'refs/heads/main'
+    if: ${{ always() && github.ref == 'refs/heads/main' && (needs.desktop-windows.result == 'success' || needs.desktop-macos.result == 'success' || needs.mobile-android.result == 'success') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4

@@ -408,20 +408,58 @@ export class ElectronDvpnController {
         await new Promise((r) => setTimeout(r, 400));
       }
 
-      // Enable IPv4 forwarding on both the WireGuard provider NIC and active default-route NIC + Windows NetNat
+      // Enable IPv4 forwarding + NAT (tries NetNat first for Win Pro, falls back to built-in ICS for Win Home)
       const psScript = [
+        `$ErrorActionPreference = 'Stop'`,
         `$prov = Get-NetIPInterface -InterfaceAlias '${PROVIDER_WIN_TUNNEL}' -AddressFamily IPv4 -ErrorAction SilentlyContinue`,
         `if ($prov) { Set-NetIPInterface -InterfaceIndex $prov.InterfaceIndex -AddressFamily IPv4 -Forwarding Enabled -ErrorAction SilentlyContinue }`,
-        `$defIdx = (Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1).InterfaceIndex`,
+        `$defRoute = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1`,
+        `$defIdx = if ($defRoute) { $defRoute.InterfaceIndex } else { $null }`,
         `if ($defIdx) { Set-NetIPInterface -InterfaceIndex $defIdx -AddressFamily IPv4 -Forwarding Enabled -ErrorAction SilentlyContinue }`,
-        `$existing = Get-NetNat -Name '${WIN_NETNAT_NAME}' -ErrorAction SilentlyContinue`,
-        `if ($existing) { Remove-NetNat -Name '${WIN_NETNAT_NAME}' -Confirm:$false -ErrorAction SilentlyContinue }`,
-        `$anyNat = Get-NetNat -ErrorAction SilentlyContinue`,
-        `if (-not $anyNat) { New-NetNat -Name '${WIN_NETNAT_NAME}' -InternalIPInterfaceAddressPrefix '${PROVIDER_SUBNET}' -ErrorAction Stop | Out-Null }`,
-      ].join('; ');
+        `$natReady = $false`,
+        `try {`,
+        `  $existing = Get-NetNat -Name '${WIN_NETNAT_NAME}' -ErrorAction SilentlyContinue`,
+        `  if ($existing) { Remove-NetNat -Name '${WIN_NETNAT_NAME}' -Confirm:$false -ErrorAction SilentlyContinue }`,
+        `  $anyNat = Get-NetNat -ErrorAction SilentlyContinue`,
+        `  if (-not $anyNat) { New-NetNat -Name '${WIN_NETNAT_NAME}' -InternalIPInterfaceAddressPrefix '${PROVIDER_SUBNET}' -ErrorAction Stop | Out-Null }`,
+        `  $natReady = $true`,
+        `} catch {`,
+        `  $natReady = $false`,
+        `}`,
+        `if (-not $natReady) {`,
+        `  $pubAdapter = if ($defIdx) { (Get-NetAdapter -InterfaceIndex $defIdx -ErrorAction SilentlyContinue).Name } else { $null }`,
+        `  if (-not $pubAdapter) { throw '활성 인터넷 네트워크 어댑터를 찾을 수 없습니다.' }`,
+        `  $regPath = 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters'`,
+        `  if (Test-Path $regPath) {`,
+        `    Set-ItemProperty -Path $regPath -Name 'ScopeAddress' -Value '${PROVIDER_SERVER_IP}' -ErrorAction SilentlyContinue`,
+        `    Set-ItemProperty -Path $regPath -Name 'ScopeAddressBackup' -Value '${PROVIDER_SERVER_IP}' -ErrorAction SilentlyContinue`,
+        `    Set-ItemProperty -Path $regPath -Name 'StandaloneDhcpAddress' -Value '${PROVIDER_SERVER_IP}' -ErrorAction SilentlyContinue`,
+        `  }`,
+        `  Set-Service -Name SharedAccess -StartupType Manual -ErrorAction SilentlyContinue`,
+        `  Restart-Service -Name SharedAccess -Force -ErrorAction SilentlyContinue`,
+        `  Start-Sleep -Milliseconds 600`,
+        `  $netShare = New-Object -ComObject HNetCfg.HNetShare`,
+        `  $pubConn = $null; $privConn = $null`,
+        `  foreach ($c in $netShare.EnumEveryConnection) {`,
+        `    $cfg = $netShare.INetSharingConfigurationForINetConnection($c)`,
+        `    if ($cfg.SharingEnabled) { try { $cfg.DisableSharing() } catch {} }`,
+        `    $props = $netShare.NetConnectionProps($c)`,
+        `    if ($props.Name -eq $pubAdapter) { $pubConn = $c }`,
+        `    if ($props.Name -eq '${PROVIDER_WIN_TUNNEL}') { $privConn = $c }`,
+        `  }`,
+        `  if (-not $pubConn -or -not $privConn) { throw "Windows 인터넷 연결 공유(ICS) 대상을 찾지 못했습니다 (pub=$pubAdapter, priv=${PROVIDER_WIN_TUNNEL})" }`,
+        `  $netShare.INetSharingConfigurationForINetConnection($pubConn).EnableSharing(0)`,
+        `  $netShare.INetSharingConfigurationForINetConnection($privConn).EnableSharing(1)`,
+        `  $curIp = Get-NetIPAddress -InterfaceAlias '${PROVIDER_WIN_TUNNEL}' -AddressFamily IPv4 -ErrorAction SilentlyContinue`,
+        `  if (-not ($curIp | Where-Object { $_.IPAddress -eq '${PROVIDER_SERVER_IP}' })) {`,
+        `    $curIp | Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue`,
+        `    New-NetIPAddress -InterfaceAlias '${PROVIDER_WIN_TUNNEL}' -IPAddress '${PROVIDER_SERVER_IP}' -PrefixLength 24 -ErrorAction SilentlyContinue | Out-Null`,
+        `  }`,
+        `}`,
+      ].join('\n');
       await execFileAsync('powershell.exe', ['-NoProfile', '-Command', psScript], {
         windowsHide: true,
-        timeout: 15000,
+        timeout: 25000,
       });
       return;
     }
@@ -463,10 +501,19 @@ export class ElectronDvpnController {
 
   private async stopWireGuardProviderInterface(): Promise<void> {
     if (process.platform === 'win32') {
-      const psCleanup = `Get-NetNat -Name '${WIN_NETNAT_NAME}' -ErrorAction SilentlyContinue | Remove-NetNat -Confirm:$false -ErrorAction SilentlyContinue`;
+      const psCleanup = [
+        `Get-NetNat -Name '${WIN_NETNAT_NAME}' -ErrorAction SilentlyContinue | Remove-NetNat -Confirm:$false -ErrorAction SilentlyContinue`,
+        `try {`,
+        `  $netShare = New-Object -ComObject HNetCfg.HNetShare`,
+        `  foreach ($c in $netShare.EnumEveryConnection) {`,
+        `    $cfg = $netShare.INetSharingConfigurationForINetConnection($c)`,
+        `    if ($cfg.SharingEnabled) { try { $cfg.DisableSharing() } catch {} }`,
+        `  }`,
+        `} catch {}`,
+      ].join('\n');
       await execFileAsync('powershell.exe', ['-NoProfile', '-Command', psCleanup], {
         windowsHide: true,
-        timeout: 10000,
+        timeout: 12000,
       }).catch(() => undefined);
 
       if (await this.windowsProviderServiceExists()) {

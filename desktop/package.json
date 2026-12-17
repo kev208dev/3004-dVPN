@@ -1,6 +1,6 @@
 {
   "name": "vpn3004-dvpn-desktop",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "author": "kev208dev",
   "description": "3004 dVPN — Hybrid P2P Decentralized VPN Desktop Client",
   "main": "dist-electron/main.js",
@@ -17,8 +17,8 @@
     "dist:win": "npm run fetch:wg-win && npm run build && electron-builder --win nsis --publish never"
   },
   "build": {
-    "appId": "dev.kev208.vpn3004",
-    "productName": "3004 VPN",
+    "appId": "dev.kev208.dvpn3004",
+    "productName": "3004 dVPN",
     "icon": "resources/icon.png",
     "directories": {
       "output": "release"

@@ -57,8 +57,9 @@ chmod 700 "${ENV_DIR}"
 echo "[1/4] CPU 아키텍처 감지 및 myst 바이너리 설치 확인..."
 RAW_ARCH="$(uname -m)"
 case "${RAW_ARCH}" in
-  aarch64|arm64) MYST_ARCH="arm64" ;;
-  x86_64|amd64)  MYST_ARCH="amd64" ;;
+  aarch64|arm64)       MYST_ARCH="arm64" ;;
+  armv7l|armv7*|armhf) MYST_ARCH="armhf" ;;
+  x86_64|amd64)        MYST_ARCH="amd64" ;;
   *) echo "지원하지 않는 아키텍처입니다: ${RAW_ARCH}" >&2; exit 1 ;;
 esac
 
@@ -175,6 +176,7 @@ User=root
 Environment="HOME=/root"
 EnvironmentFile=${ENV_DIR}/provider.env
 ExecStart=/usr/bin/python3 ${INSTALL_DIR}/run_provider.py
+ExecStopPost=-/bin/sh -c 'iptables -D FORWARD -i ${PROVIDER_IFACE} -j VPN3004_PROVIDER_GUARD 2>/dev/null || true; iptables -F VPN3004_PROVIDER_GUARD 2>/dev/null || true; iptables -X VPN3004_PROVIDER_GUARD 2>/dev/null || true'
 Restart=always
 RestartSec=5
 

@@ -10,10 +10,10 @@
   <a href="https://kev208dev.github.io/3004-VPN/">
     <img alt="Official Website" src="https://img.shields.io/badge/website-3004%20VPN-14532d?style=for-the-badge&logo=googlechrome&logoColor=4ade80" />
   </a>&nbsp;&nbsp;&nbsp;
-  <a href="https://github.com/kev208dev/3004-VPN/releases/latest">
-    <img alt="Release" src="https://img.shields.io/badge/release-v1.6.0-27272a?style=for-the-badge&logo=github&logoColor=f4f4f5" />
+  <a href="https://github.com/kev208dev/3004-dVPN/releases/latest">
+    <img alt="Release" src="https://img.shields.io/badge/release-v2.1.0-27272a?style=for-the-badge&logo=github&logoColor=f4f4f5" />
   </a>&nbsp;&nbsp;&nbsp;
-  <a href="https://github.com/kev208dev/3004-VPN/actions">
+  <a href="https://github.com/kev208dev/3004-dVPN/actions">
     <img alt="Build" src="https://img.shields.io/badge/build-passing-18181b?style=for-the-badge&logo=githubactions&logoColor=4ade80" />
   </a>
 </p>
@@ -37,6 +37,16 @@
 ---
 
 &nbsp;
+
+## 라즈베리파이 3 / 4 원클릭 서비스 설치 (Turnkey)
+
+Docker 없이 경량 네이티브 서비스(NATS + Discovery `price=0` + FastAPI `:8100` + HTTPS 터널 + `myst` Provider & 방화벽 가드)를 **명령어 한 줄**로 모두 설치·기동합니다 (32-bit `armv7l` / 64-bit `arm64` 자동 감지, 1GB RAM 자동 스왑 생성).
+
+```bash
+git clone https://github.com/kev208dev/3004-dVPN.git && cd 3004-dVPN && sudo ./scripts/install-dvpn-pi.sh
+```
+
+---
 
 ## 다운로드 (Installation)
 

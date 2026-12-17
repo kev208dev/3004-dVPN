@@ -258,12 +258,15 @@ export const App: React.FC = () => {
   const [pointsSummary, setPointsSummary] = useState<PointsSummary | null>(null);
   const [pointsModalOpen, setPointsModalOpen] = useState(false);
   const [pointsLoading, setPointsLoading] = useState(false);
-  const [activeConnectionType, setActiveConnectionType] = useState<'cloud' | 'p2p'>('cloud');
+  const [providerEndpointInput, setProviderEndpointInput] = useState('');
   const [providerState, setProviderState] = useState<ProviderRuntimeState>({
     active: false,
     starting: false,
     firewallActive: false,
     mystIdentity: null,
+    publicKey: null,
+    endpoint: null,
+    upnpMapped: false,
     activeSessions: 0,
     sharedBytes: 0,
     earnedPoints: 0,
@@ -368,15 +371,20 @@ export const App: React.FC = () => {
       }
       if (!settings.token) return;
       if (next) {
+        if (vpnState.connected || vpnState.connecting) {
+          showToast('VPN에 연결된 상태에서는 공유 모드를 켤 수 없습니다. 먼저 연결을 해제해 주세요.');
+          return;
+        }
         const res = await bridge.startProviderMode({
           apiUrl: settings.apiUrl,
           token: settings.token,
           nodeId: `p2p-${settings.deviceUid.slice(0, 10)}`,
           nodeName: `${settings.deviceName} (P2P)`,
+          customEndpoint: providerEndpointInput.trim() || undefined,
         });
         setProviderState(res);
         if (res.active) {
-          showToast('Provider 공유 모드가 활성화되었습니다. (방화벽 보호 적용됨)');
+          showToast('WireGuard P2P 공유 모드가 활성화되었습니다. (NAT·방화벽 가드 적용됨)');
           void refreshPoints(settings.apiUrl, settings.token, true);
         } else if (res.lastError) {
           showToast(res.lastError);
@@ -384,11 +392,21 @@ export const App: React.FC = () => {
       } else {
         const res = await bridge.stopProviderMode();
         setProviderState(res);
-        showToast('Provider 공유 모드를 종료하고 방화벽 규칙을 원복했습니다.');
+        showToast('Provider 공유 모드를 종료하고 NAT·방화벽 규칙을 원복했습니다.');
         void refreshPoints(settings.apiUrl, settings.token, true);
       }
     },
-    [refreshPoints, settings.apiUrl, settings.deviceName, settings.deviceUid, settings.token, showToast]
+    [
+      providerEndpointInput,
+      refreshPoints,
+      settings.apiUrl,
+      settings.deviceName,
+      settings.deviceUid,
+      settings.token,
+      showToast,
+      vpnState.connected,
+      vpnState.connecting,
+    ]
   );
 
   const probeHealth = useCallback(
@@ -602,29 +620,12 @@ export const App: React.FC = () => {
     async (overrideNode?: VpnNode) => {
       const target = overrideNode || selectedNode || FALLBACK_HOME_NODE;
       if (!target || !settings.token) return;
+      if (providerState.active || providerState.starting) {
+        showToast('Provider 공유 모드가 켜져 있습니다. 먼저 공유 모드를 끄고 연결해 주세요.');
+        return;
+      }
+      const isP2PNode = target.node_type === 'p2p_provider';
       try {
-        // Hybrid dVPN: P2P Provider node connects via Mysterium sidecar (conflict check -> myst -> DNS restore)
-        if (target.node_type === 'p2p_provider' && target.myst_identity && window.vpnDesktop?.connectMystP2P) {
-          const preCheck = await window.vpnDesktop.checkVpnConflicts?.().catch(() => null);
-          if (preCheck && preCheck.conflicts.length > 0) {
-            if (preCheck.hasWarp) {
-              showToast('Cloudflare WARP가 감지되어 자동 해제 후 P2P 노드에 연결합니다.');
-            } else {
-              showToast(`다른 VPN(${preCheck.conflicts.join(', ')})이 켜져 있어 충돌할 수 있습니다.`);
-            }
-          }
-          await window.vpnDesktop.connectMystP2P({
-            providerId: target.myst_identity,
-            nodeName: target.name,
-          });
-          setActiveConnectionType('p2p');
-          void checkConflicts();
-          void refreshPoints(settings.apiUrl, settings.token, true);
-          setTimeout(() => void refreshPublicIp(settings.apiUrl), 1200);
-          return;
-        }
-        setActiveConnectionType('cloud');
-
         const osPlat = isMac
           ? 'macos'
           : vpnState.platform === 'win32'
@@ -662,7 +663,7 @@ export const App: React.FC = () => {
             },
           });
         } catch (apiErr) {
-          // Propagate explicit HTTP auth/device rejections (401/403/400/404)
+          // Propagate explicit HTTP auth/device/points rejections (401/402/403/400/404)
           if (apiErr instanceof ApiError && apiErr.status > 0) {
             throw apiErr;
           }
@@ -678,7 +679,7 @@ export const App: React.FC = () => {
           const preCheck = await window.vpnDesktop.checkVpnConflicts?.().catch(() => null);
           if (preCheck && preCheck.conflicts.length > 0) {
             if (preCheck.hasWarp) {
-              showToast('Cloudflare WARP가 감지되어 자동 해제 후 3004 VPN에 연결합니다.');
+              showToast('Cloudflare WARP가 감지되어 자동 해제 후 3004 dVPN에 연결합니다.');
             } else {
               showToast(`다른 VPN(${preCheck.conflicts.join(', ')})이 켜져 있어 충돌할 수 있습니다.`);
             }
@@ -696,8 +697,10 @@ export const App: React.FC = () => {
           }
         }
 
-        // Tunnel is now UP — route control API calls straight to internal WireGuard gateway 10.77.0.1:8000!
-        hintPreferInternalGateway();
+        if (!isP2PNode) {
+          // Legacy local WireGuard gateway only
+          hintPreferInternalGateway();
+        }
         void checkConflicts();
         const tk = settings.token;
         setTimeout(() => {
@@ -725,6 +728,8 @@ export const App: React.FC = () => {
       isMac,
       loadNodesAndPings,
       patchSettings,
+      providerState.active,
+      providerState.starting,
       refreshPoints,
       refreshPublicIp,
       selectedNode,
@@ -783,12 +788,7 @@ export const App: React.FC = () => {
   const handleDisconnect = async () => {
     clearInternalGatewayPreference();
     if (window.vpnDesktop) {
-      if (activeConnectionType === 'p2p' && window.vpnDesktop.disconnectMystP2P) {
-        await window.vpnDesktop.disconnectMystP2P();
-        setActiveConnectionType('cloud');
-      } else {
-        await window.vpnDesktop.disconnectTunnel();
-      }
+      await window.vpnDesktop.disconnectTunnel();
     }
     if (settings.token) {
       void refreshPoints(settings.apiUrl, settings.token, true);
@@ -1654,8 +1654,27 @@ export const App: React.FC = () => {
                     />
                   </div>
 
+                  {!providerState.active && (
+                    <div style={{ marginTop: 10 }}>
+                      <input
+                        className="input mono"
+                        style={{ fontSize: 11.5, padding: '7px 10px' }}
+                        placeholder="외부 UDP 주소 직접 지정 (선택 · 비우면 공인 IP:51821 + UPnP 자동 감지, 예: xxx.ply.gg:12345)"
+                        value={providerEndpointInput}
+                        disabled={providerState.starting}
+                        onChange={(e) => setProviderEndpointInput(e.target.value)}
+                      />
+                    </div>
+                  )}
+
                   {providerState.active && (
                     <div className="provider-stats-row">
+                      {providerState.endpoint && (
+                        <span className="provider-stat-pill">
+                          엔드포인트 <strong className="mono">{providerState.endpoint}</strong>
+                          {providerState.upnpMapped ? ' (UPnP ✓)' : ''}
+                        </span>
+                      )}
                       <span className="provider-stat-pill">
                         연결 소비자 <strong className="mono">{providerState.activeSessions}명</strong>
                       </span>

@@ -33,6 +33,8 @@ contextBridge.exposeInMainWorld('vpnDesktop', {
     token: string;
     nodeId?: string;
     nodeName?: string;
+    customEndpoint?: string;
+    listenPort?: number;
   }) => ipcRenderer.invoke('dvpn:provider-start', payload),
   stopProviderMode: () => ipcRenderer.invoke('dvpn:provider-stop'),
   connectMystP2P: (payload: {

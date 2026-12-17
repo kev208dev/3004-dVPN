@@ -106,6 +106,7 @@ class NodeOut(BaseModel):
     enabled: bool
     node_type: str = "wireguard"
     provider_user_id: int | None = None
+    public_key: str = ""
     myst_identity: str = ""
     rtt_ms: float | None = None
     bandwidth_up_mbps: float | None = None
@@ -220,6 +221,7 @@ class BillingSettleRequest(BaseModel):
     node_id: str = Field(default="", max_length=64)
     bytes_sent_delta: int = Field(default=0, ge=0)
     bytes_received_delta: int = Field(default=0, ge=0)
+    delta_bytes: int | None = Field(default=None, ge=0)
 
 
 class BillingSettleResponse(BaseModel):
@@ -237,13 +239,34 @@ class NodeHeartbeatRequest(BaseModel):
     name: str | None = Field(default=None, max_length=64)
     region: str = Field(default="KR", min_length=2, max_length=8)
     country_flag: str = Field(default="🇰🇷", max_length=8)
+    public_key: str = Field(default="", max_length=64)
     myst_identity: str = Field(default="", max_length=128)
     endpoint: str = Field(default="p2p:0", max_length=128)
+    subnet: str = Field(default="10.182.0.0/24", max_length=32)
+    server_ip: str = Field(default="10.182.0.1", max_length=32)
     rtt_ms: float = Field(..., ge=0.0, le=10000.0)
     bandwidth_up_mbps: float = Field(default=0.0, ge=0.0, le=100000.0)
     bandwidth_down_mbps: float = Field(default=0.0, ge=0.0, le=100000.0)
     packet_loss_pct: float = Field(default=0.0, ge=0.0, le=100.0)
     active_sessions: int = Field(default=0, ge=0)
+
+    @field_validator("public_key")
+    @classmethod
+    def _check_public_key(cls, v: str) -> str:
+        cleaned = (v or "").strip()
+        if not cleaned:
+            return ""
+        return _validate_wg_public_key(cleaned)
+
+
+class DesiredPeerOut(BaseModel):
+    device_id: int
+    user_id: int
+    username: str
+    device_name: str
+    public_key: str
+    preshared_key: str = ""
+    assigned_ip: str
 
 
 class NodeHeartbeatResponse(BaseModel):
@@ -253,6 +276,7 @@ class NodeHeartbeatResponse(BaseModel):
     rtt_ms: float
     packet_loss_pct: float
     ts: int
+    desired_peers: list[DesiredPeerOut] = Field(default_factory=list)
 
 
 class PointLedgerItem(BaseModel):

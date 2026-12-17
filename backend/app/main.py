@@ -36,6 +36,7 @@ from .schemas import (
     CreateInviteRequest,
     CreateNodeRequest,
     DeleteAccountRequest,
+    DesiredPeerOut,
     LoginRequest,
     NodeHeartbeatRequest,
     NodeHeartbeatResponse,
@@ -155,7 +156,8 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
         ago_sec = int(max(0.0, now_ts - float(last_hb))) if last_hb is not None else None
 
         # Static local/admin WireGuard nodes without dynamic heartbeats stay healthy by default
-        if node_type != "mysterium_p2p" and last_hb is None:
+        is_p2p = node_type in ("p2p_provider", "mysterium_p2p")
+        if not is_p2p and last_hb is None:
             return True, None, None
         if last_hb is None or (now_ts - float(last_hb)) > HEARTBEAT_TTL_SEC:
             return False, "stale_heartbeat", ago_sec
@@ -382,7 +384,7 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
                 try:
                     if row["is_local"]:
                         wg_driver.remove_peer(row["public_key"])
-                    else:
+                    elif row["agent_url"]:
                         RemoteNodeAgentClient(row["agent_url"], row["agent_secret"]).remove_peer(row["public_key"])
                 except Exception:
                     pass
@@ -463,7 +465,7 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
 
             if row["is_local"]:
                 wg_driver.remove_peer(row["public_key"])
-            else:
+            elif row["agent_url"]:
                 RemoteNodeAgentClient(row["agent_url"], row["agent_secret"]).remove_peer(row["public_key"])
             c.execute("DELETE FROM devices WHERE id = ? AND user_id = ?", (device_id, user["id"]))
         return {"id": device_id, "deleted": True}
@@ -489,6 +491,7 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
                 port_num = int(port_str)
             except ValueError:
                 port_num = 51820
+            norm_type = "p2p_provider" if r["node_type"] in ("p2p_provider", "mysterium_p2p") else r["node_type"]
             result.append(
                 NodeOut(
                     id=r["id"],
@@ -501,8 +504,9 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
                     subnet=r["subnet"],
                     is_local=bool(r["is_local"]),
                     enabled=bool(r["enabled"]),
-                    node_type=r["node_type"],
+                    node_type=norm_type,
                     provider_user_id=r["provider_user_id"],
+                    public_key=r["public_key"] if "public_key" in r.keys() else "",
                     myst_identity=r["myst_identity"],
                     rtt_ms=r["rtt_ms"],
                     bandwidth_up_mbps=r["bandwidth_up_mbps"],
@@ -566,6 +570,8 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
             )
 
         total_bytes = int(req.bytes_sent_delta) + int(req.bytes_received_delta)
+        if total_bytes == 0 and req.delta_bytes:
+            total_bytes = int(req.delta_bytes)
         points_cost = round(total_bytes / BYTES_PER_POINT, 4) if total_bytes > 0 else 0.0
         now = utc_now_iso()
 
@@ -701,7 +707,9 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
                     """
                     UPDATE nodes
                     SET name = ?, region = ?, country_flag = ?, endpoint = ?,
-                        node_type = 'mysterium_p2p', provider_user_id = ?, myst_identity = ?,
+                        subnet = ?, server_ip = ?,
+                        node_type = 'p2p_provider', provider_user_id = ?,
+                        public_key = ?, myst_identity = ?,
                         rtt_ms = ?, bandwidth_up_mbps = ?, bandwidth_down_mbps = ?,
                         packet_loss_pct = ?, last_heartbeat_at = ?, enabled = 1
                     WHERE id = ?
@@ -710,8 +718,11 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
                         display_name,
                         req.region.upper(),
                         req.country_flag,
-                        req.endpoint,
+                        req.endpoint.strip(),
+                        req.subnet.strip(),
+                        req.server_ip.strip(),
                         caller["id"],
+                        req.public_key.strip(),
                         req.myst_identity,
                         req.rtt_ms,
                         req.bandwidth_up_mbps,
@@ -726,19 +737,22 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
                     """
                     INSERT INTO nodes (
                         id, name, region, country_flag, endpoint, subnet, server_ip, dns,
-                        is_local, enabled, node_type, provider_user_id, myst_identity,
+                        is_local, enabled, node_type, provider_user_id, public_key, myst_identity,
                         rtt_ms, bandwidth_up_mbps, bandwidth_down_mbps, packet_loss_pct,
                         last_heartbeat_at, created_at
-                    ) VALUES (?, ?, ?, ?, ?, '10.182.0.0/16', '10.182.0.1', '1.1.1.1, 8.8.8.8',
-                              0, 1, 'mysterium_p2p', ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, '1.1.1.1, 8.8.8.8',
+                              0, 1, 'p2p_provider', ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         req.node_id,
                         display_name,
                         req.region.upper(),
                         req.country_flag,
-                        req.endpoint,
+                        req.endpoint.strip(),
+                        req.subnet.strip(),
+                        req.server_ip.strip(),
                         caller["id"],
+                        req.public_key.strip(),
                         req.myst_identity,
                         req.rtt_ms,
                         req.bandwidth_up_mbps,
@@ -749,8 +763,32 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
                     ),
                 )
             updated = c.execute("SELECT * FROM nodes WHERE id = ?", (req.node_id,)).fetchone()
+            peer_rows = c.execute(
+                """
+                SELECT d.id AS device_id, d.user_id, u.username, d.device_name,
+                       d.public_key, d.preshared_key, d.assigned_ip
+                FROM devices d
+                JOIN users u ON u.id = d.user_id
+                WHERE d.node_id = ? AND d.enabled = 1 AND u.enabled = 1
+                  AND (u.points > 0 OR u.id = ?)
+                ORDER BY d.id ASC
+                """,
+                (req.node_id, caller["id"]),
+            ).fetchall()
 
         healthy, filtered_reason, _ = _evaluate_node_health(updated, now_ts)
+        desired_peers = [
+            DesiredPeerOut(
+                device_id=int(pr["device_id"]),
+                user_id=int(pr["user_id"]),
+                username=str(pr["username"]),
+                device_name=str(pr["device_name"]),
+                public_key=str(pr["public_key"]),
+                preshared_key=str(pr["preshared_key"] or ""),
+                assigned_ip=str(pr["assigned_ip"]),
+            )
+            for pr in peer_rows
+        ]
         return NodeHeartbeatResponse(
             node_id=req.node_id,
             healthy=healthy,
@@ -758,7 +796,26 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
             rtt_ms=req.rtt_ms,
             packet_loss_pct=req.packet_loss_pct,
             ts=int(now_ts * 1000),
+            desired_peers=desired_peers,
         )
+
+    @app.post("/api/v1/nodes/{node_id}/offline")
+    @app.post("/nodes/{node_id}/offline")
+    def set_node_offline(
+        node_id: str,
+        caller: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        with db.conn() as c:
+            existing = c.execute("SELECT * FROM nodes WHERE id = ?", (node_id,)).fetchone()
+            if not existing:
+                return {"node_id": node_id, "offline": True}
+            if existing["provider_user_id"] not in (None, caller["id"]) and caller["role"] != "admin":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="다른 사용자의 노드를 오프라인으로 변경할 수 없습니다.",
+                )
+            c.execute("UPDATE nodes SET enabled = 0, last_heartbeat_at = 0 WHERE id = ?", (node_id,))
+        return {"node_id": node_id, "offline": True}
 
     def _reconcile_local_node() -> dict[str, int]:
         with db.conn() as c:
@@ -830,6 +887,7 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
                 priv_key, pub_key = wg_driver.generate_keypair()
 
             label = f"{user['username']}:{req.device_name}"
+            is_p2p_node = node["node_type"] in ("p2p_provider", "mysterium_p2p")
             if node["is_local"]:
                 # IMPORTANT: Never remove old_pub synchronously before the HTTP response is flushed over wg0!
                 wg_driver.upsert_peer(
@@ -846,6 +904,24 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
                         wg_driver.remove_peer(stale_key)
 
                     background_tasks.add_task(_deferred_remove, old_pub)
+            elif is_p2p_node:
+                if node["provider_user_id"] != user["id"] and float(user["points"]) <= 0.0:
+                    raise HTTPException(
+                        status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                        detail="보유 포인트가 부족하여 P2P 노드에 연결할 수 없습니다. 공유 모드로 포인트를 적립해 주세요.",
+                    )
+                server_pub = (node["public_key"] if "public_key" in node.keys() else "").strip()
+                if not server_pub:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="이 P2P 노드에 WireGuard 공개키가 아직 등록되지 않았습니다.",
+                    )
+                ep_check = (node["endpoint"] or "").strip()
+                if not ep_check or ep_check.startswith("p2p:") or ep_check.endswith(":0"):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="이 P2P 노드의 외부 접속 주소(endpoint)가 아직 준비되지 않았습니다.",
+                    )
             else:
                 agent = RemoteNodeAgentClient(node["agent_url"], node["agent_secret"])
                 server_pub = agent.sync_peer(
@@ -931,17 +1007,26 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
         if os.environ.get("VPN3004_MOCK_WG") == "1":
             return {"active": False, "url": None}
         try:
+            svc_name = "3004-dvpn-tunnel.service"
             st = subprocess.run(
-                ["systemctl", "is-active", "3004-vpn-tunnel.service"],
+                ["systemctl", "is-active", svc_name],
                 capture_output=True,
                 text=True,
                 timeout=2,
             )
+            if not (st.returncode == 0 and st.stdout.strip() == "active"):
+                svc_name = "3004-vpn-tunnel.service"
+                st = subprocess.run(
+                    ["systemctl", "is-active", svc_name],
+                    capture_output=True,
+                    text=True,
+                    timeout=2,
+                )
             active = st.returncode == 0 and st.stdout.strip() == "active"
             if not active:
                 return {"active": False, "url": None}
             logs = subprocess.run(
-                ["journalctl", "-u", "3004-vpn-tunnel.service", "-b", "-n", "100", "--no-pager"],
+                ["journalctl", "-u", svc_name, "-b", "-n", "100", "--no-pager"],
                 capture_output=True,
                 text=True,
                 timeout=3,
@@ -1120,7 +1205,7 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
                     wg_driver.upsert_peer(row["public_key"], row["assigned_ip"], label=label, preshared_key=psk)
                 else:
                     wg_driver.remove_peer(row["public_key"])
-            else:
+            elif row["agent_url"]:
                 agent = RemoteNodeAgentClient(row["agent_url"], row["agent_secret"])
                 if new_enabled:
                     agent.sync_peer(row["public_key"], row["assigned_ip"], label=label, preshared_key=psk)
@@ -1147,7 +1232,7 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
 
             if row["is_local"]:
                 wg_driver.remove_peer(row["public_key"])
-            else:
+            elif row["agent_url"]:
                 RemoteNodeAgentClient(row["agent_url"], row["agent_secret"]).remove_peer(row["public_key"])
             c.execute("DELETE FROM devices WHERE id = ?", (device_id,))
         return {"id": device_id, "deleted": True}

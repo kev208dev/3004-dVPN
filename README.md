@@ -11,7 +11,7 @@
     <img alt="Official Website" src="https://img.shields.io/badge/website-3004%20VPN-14532d?style=for-the-badge&logo=googlechrome&logoColor=4ade80" />
   </a>&nbsp;&nbsp;&nbsp;
   <a href="https://github.com/kev208dev/3004-dVPN/releases/latest">
-    <img alt="Release" src="https://img.shields.io/badge/release-v2.1.0-27272a?style=for-the-badge&logo=github&logoColor=f4f4f5" />
+    <img alt="Release" src="https://img.shields.io/badge/release-v2.2.0-27272a?style=for-the-badge&logo=github&logoColor=f4f4f5" />
   </a>&nbsp;&nbsp;&nbsp;
   <a href="https://github.com/kev208dev/3004-dVPN/actions">
     <img alt="Build" src="https://img.shields.io/badge/build-passing-18181b?style=for-the-badge&logo=githubactions&logoColor=4ade80" />
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <b>3004 VPN은 글로벌 클라우드 게이트웨이와 Mysterium(<code>myst</code>) 기반 탈중앙화 P2P 노드(dVPN)를 하나로 결합한 하이브리드 WireGuard 플랫폼입니다.<br/>암호화폐 결제 없이 자체 기여도 포인트 정산으로 Windows, macOS, Linux, Raspberry Pi, Android, iOS 어디서나 원클릭으로 암호화 터널을 구동합니다.</b>
+  <b>3004 dVPN은 라즈베리파이 중앙 제어 서버와 순수 WireGuard P2P 노드(Provider/Consumer)를 결합한 탈중앙화 VPN 플랫폼입니다.<br/>암호화폐·블록체인 없이 자체 기여도 포인트 정산으로 Windows, macOS, Linux, Android, iOS 어디서나 원클릭으로 서로의 IP를 공유합니다.</b>
 </p>
 
 &nbsp;
@@ -38,9 +38,9 @@
 
 &nbsp;
 
-## 라즈베리파이 3 / 4 원클릭 서비스 설치 (Turnkey)
+## 라즈베리파이 3 / 4 원클릭 중앙 서버 설치 (Turnkey)
 
-Docker 없이 경량 네이티브 서비스(NATS + Discovery `price=0` + FastAPI `:8100` + HTTPS 터널 + `myst` Provider & 방화벽 가드)를 **명령어 한 줄**로 모두 설치·기동합니다 (32-bit `armv7l` / 64-bit `arm64` 자동 감지, 1GB RAM 자동 스왑 생성).
+Docker·블록체인·`myst` 없이 초경량 네이티브 서비스(FastAPI `:8100` + Cloudflare HTTPS `http2` 터널)를 **명령어 한 줄**로 설치·기동합니다 (64-bit `arm64` / 32-bit `armv7l` 자동 감지).
 
 ```bash
 git clone https://github.com/kev208dev/3004-dVPN.git && cd 3004-dVPN && sudo ./scripts/install-dvpn-pi.sh
@@ -53,13 +53,13 @@ git clone https://github.com/kev208dev/3004-dVPN.git && cd 3004-dVPN && sudo ./s
 최신 릴리스 설치 파일은 아래에서 바로 내려받을 수 있습니다.
 
 <p align="center">
-  <a href="https://github.com/kev208dev/3004-VPN/releases/latest/download/3004-VPN-Setup-Windows.exe">
+  <a href="https://github.com/kev208dev/3004-dVPN/releases/latest/download/3004-VPN-Setup-Windows.exe">
     <img alt="Windows Installer" src="https://img.shields.io/badge/Windows%20Installer%20(.exe)-1f2937?style=for-the-badge&logo=windows11&logoColor=ffffff" />
   </a>&nbsp;&nbsp;
-  <a href="https://github.com/kev208dev/3004-VPN/releases/latest/download/3004-VPN-macOS.dmg">
+  <a href="https://github.com/kev208dev/3004-dVPN/releases/latest/download/3004-VPN-macOS.dmg">
     <img alt="macOS App" src="https://img.shields.io/badge/macOS%20App%20(.dmg)-18181b?style=for-the-badge&logo=apple&logoColor=ffffff" />
   </a>&nbsp;&nbsp;
-  <a href="https://github.com/kev208dev/3004-VPN/releases/latest/download/3004-VPN-Android.apk">
+  <a href="https://github.com/kev208dev/3004-dVPN/releases/latest/download/3004-VPN-Android.apk">
     <img alt="Android APK" src="https://img.shields.io/badge/Android%20(.apk)-14532d?style=for-the-badge&logo=android&logoColor=4ade80" />
   </a>
 </p>

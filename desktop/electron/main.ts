@@ -40,7 +40,8 @@ interface AppUpdateState {
 }
 
 const MAC_DMG_DOWNLOAD_URL =
-  'https://github.com/kev208dev/3004-VPN/releases/latest/download/3004-VPN-macOS.dmg';
+  'https://github.com/kev208dev/3004-dVPN/releases/latest/download/3004-VPN-macOS.dmg';
+const WIN_CONSUMER_TUNNEL = '3004dVPN';
 
 const updateState: AppUpdateState = {
   status: 'idle',
@@ -1098,7 +1099,7 @@ function findMacBinary(name: string): string | null {
 
 async function windowsTunnelServiceExists(): Promise<boolean> {
   try {
-    await execFileAsync('sc.exe', ['query', 'WireGuardTunnel$3004VPN'], { windowsHide: true });
+    await execFileAsync('sc.exe', ['query', `WireGuardTunnel$${WIN_CONSUMER_TUNNEL}`], { windowsHide: true });
     return true;
   } catch {
     return false;
@@ -1140,6 +1141,17 @@ function findWindowsWireGuardExe(): string | null {
   const candidates = [
     path.join(process.env['ProgramFiles'] || 'C:\\Program Files', 'WireGuard', 'wireguard.exe'),
     path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'WireGuard', 'wireguard.exe'),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+function findWindowsWgExe(): string | null {
+  const candidates = [
+    path.join(process.env['ProgramFiles'] || 'C:\\Program Files', 'WireGuard', 'wg.exe'),
+    path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'WireGuard', 'wg.exe'),
   ];
   for (const p of candidates) {
     if (fs.existsSync(p)) return p;
@@ -1259,6 +1271,9 @@ async function runWindowsWireGuardElevated(args: string[], autoInstall = false):
 }
 
 async function startWireGuardTunnel(configText: string, assignedIp: string, nodeName: string): Promise<TunnelRuntimeState> {
+  if (dvpnController?.getProviderState().active || dvpnController?.getProviderState().starting) {
+    throw new Error('Provider 공유 모드가 켜져 있어 VPN에 연결할 수 없습니다. 먼저 공유 모드를 꺼주세요.');
+  }
   if (tunnelOpInFlight) {
     return { ...state };
   }
@@ -1277,11 +1292,11 @@ async function startWireGuardTunnel(configText: string, assignedIp: string, node
   try {
     if (process.platform === 'win32') {
       await disconnectConflictingMacWarp();
-      const confPath = path.join(tunnelDir, '3004VPN.conf');
+      const confPath = path.join(tunnelDir, `${WIN_CONSUMER_TUNNEL}.conf`);
       fs.writeFileSync(confPath, normalizedConfig, { encoding: 'ascii', mode: 0o600 });
       activeConfPath = confPath;
       if (await windowsTunnelServiceExists()) {
-        await runWindowsWireGuardElevated(['/uninstalltunnelservice', '3004VPN'], false).catch(() => undefined);
+        await runWindowsWireGuardElevated(['/uninstalltunnelservice', WIN_CONSUMER_TUNNEL], false).catch(() => undefined);
       }
       await runWindowsWireGuardElevated(['/installtunnelservice', confPath], true);
     } else if (process.platform === 'darwin') {
@@ -1340,7 +1355,9 @@ async function stopWireGuardTunnel(silent = false): Promise<TunnelRuntimeState> 
 
   try {
     if (process.platform === 'win32') {
-      await runWindowsWireGuardElevated(['/uninstalltunnelservice', '3004VPN']).catch(() => undefined);
+      if (await windowsTunnelServiceExists()) {
+        await runWindowsWireGuardElevated(['/uninstalltunnelservice', WIN_CONSUMER_TUNNEL]).catch(() => undefined);
+      }
     } else if (process.platform === 'darwin') {
       if (await isMacHelperReady()) {
         await invokeMacHelper('down').catch(() => undefined);
@@ -1368,7 +1385,9 @@ async function repairNetworkState(): Promise<boolean> {
     await ensureMacPrivilegedHelper();
     await invokeMacHelper('repair');
   } else if (process.platform === 'win32') {
-    await runWindowsWireGuardElevated(['/uninstalltunnelservice', '3004VPN']).catch(() => undefined);
+    if (await windowsTunnelServiceExists()) {
+      await runWindowsWireGuardElevated(['/uninstalltunnelservice', WIN_CONSUMER_TUNNEL]).catch(() => undefined);
+    }
     await execFileAsync('ipconfig.exe', ['/flushdns'], { windowsHide: true }).catch(() => undefined);
   }
   state.connected = false;
@@ -1383,8 +1402,8 @@ async function repairNetworkState(): Promise<boolean> {
 async function sampleTransferBytes(): Promise<{ alive: boolean; rx: number; tx: number } | null> {
   try {
     if (process.platform === 'win32') {
-      const wgBin = path.join(process.env['ProgramFiles'] || 'C:\\Program Files', 'WireGuard', 'wg.exe');
-      const { stdout } = await execFileAsync(wgBin, ['show', '3004VPN', 'transfer'], { windowsHide: true });
+      const wgBin = findWindowsWgExe() || path.join(process.env['ProgramFiles'] || 'C:\\Program Files', 'WireGuard', 'wg.exe');
+      const { stdout } = await execFileAsync(wgBin, ['show', WIN_CONSUMER_TUNNEL, 'transfer'], { windowsHide: true });
       const parts = stdout.trim().split(/\s+/);
       if (parts.length >= 3) {
         return { alive: true, rx: Number(parts[1]) || 0, tx: Number(parts[2]) || 0 };
@@ -1574,6 +1593,9 @@ function getDvpnController(): ElectronDvpnController {
           mainWindow.webContents.send('dvpn:provider-state-changed', pState);
         }
       },
+      getDataDir: () => app.getPath('userData'),
+      ensureWindowsWireGuard: () => ensureWindowsWireGuardInstalled(),
+      findWindowsWgExe: () => findWindowsWgExe(),
       enableMacFirewall: async (iface: string) => {
         if (process.platform === 'darwin') {
           if (!(await isMacHelperReady())) {
@@ -1677,7 +1699,7 @@ app.whenReady().then(async () => {
     }
     const tunnelDir = path.join(app.getPath('userData'), 'tunnels');
     if (process.platform === 'win32') {
-      const confPath = path.join(tunnelDir, '3004VPN.conf');
+      const confPath = path.join(tunnelDir, `${WIN_CONSUMER_TUNNEL}.conf`);
       if (!fs.existsSync(confPath)) {
         throw new Error('저장된 로컬 터널 프로필이 없습니다. 외부 터널 주소를 갱신해 주세요.');
       }
@@ -1851,9 +1873,15 @@ app.whenReady().then(async () => {
   ipcMain.handle('relay:stop', () => stopOnboardingRelay());
 
   ipcMain.handle('dvpn:provider-state', () => getDvpnController().getProviderState());
-  ipcMain.handle('dvpn:provider-start', async (_evt, payload: ProviderStartPayload) =>
-    getDvpnController().startProvider(payload)
-  );
+  ipcMain.handle('dvpn:provider-start', async (_evt, payload: ProviderStartPayload) => {
+    if (state.connected || state.connecting) {
+      return {
+        ...getDvpnController().getProviderState(),
+        lastError: 'VPN에 연결된 상태에서는 공유 모드를 켤 수 없습니다. 먼저 VPN 연결을 해제해 주세요.',
+      };
+    }
+    return getDvpnController().startProvider(payload);
+  });
   ipcMain.handle('dvpn:provider-stop', async () => getDvpnController().stopProvider());
   ipcMain.handle(
     'dvpn:connect-p2p',

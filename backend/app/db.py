@@ -94,6 +94,7 @@ class ControlPlaneDB:
                     enabled INTEGER NOT NULL DEFAULT 1,
                     node_type TEXT NOT NULL DEFAULT 'wireguard',
                     provider_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                    public_key TEXT NOT NULL DEFAULT '',
                     myst_identity TEXT NOT NULL DEFAULT '',
                     rtt_ms REAL,
                     bandwidth_up_mbps REAL,
@@ -157,6 +158,7 @@ class ControlPlaneDB:
             node_migrations = [
                 ("node_type", "TEXT NOT NULL DEFAULT 'wireguard'"),
                 ("provider_user_id", "INTEGER REFERENCES users(id) ON DELETE SET NULL"),
+                ("public_key", "TEXT NOT NULL DEFAULT ''"),
                 ("myst_identity", "TEXT NOT NULL DEFAULT ''"),
                 ("rtt_ms", "REAL"),
                 ("bandwidth_up_mbps", "REAL"),

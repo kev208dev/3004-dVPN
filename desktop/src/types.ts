@@ -32,6 +32,9 @@ export interface ProviderRuntimeState {
   starting: boolean;
   firewallActive: boolean;
   mystIdentity: string | null;
+  publicKey?: string | null;
+  endpoint?: string | null;
+  upnpMapped?: boolean;
   activeSessions: number;
   sharedBytes: number;
   earnedPoints: number;
@@ -51,6 +54,7 @@ export interface VpnNode {
   enabled: boolean;
   node_type?: 'cloud_gateway' | 'p2p_provider' | string;
   provider_user_id?: number | null;
+  public_key?: string | null;
   myst_identity?: string | null;
   rtt_ms?: number | null;
   bandwidth_up_mbps?: number | null;
@@ -222,6 +226,8 @@ declare global {
         token: string;
         nodeId?: string;
         nodeName?: string;
+        customEndpoint?: string;
+        listenPort?: number;
       }) => Promise<ProviderRuntimeState>;
       stopProviderMode: () => Promise<ProviderRuntimeState>;
       connectMystP2P: (payload: {

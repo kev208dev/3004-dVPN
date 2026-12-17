@@ -1,15 +1,28 @@
-import { ChildProcess, execFile, spawn } from 'child_process';
+import crypto from 'crypto';
+import dgram from 'dgram';
+import { execFile } from 'child_process';
 import fs from 'fs';
 import os from 'os';
+import path from 'path';
 import { promisify } from 'util';
 
 const execFileAsync = promisify(execFile);
+
+const PROVIDER_WIN_TUNNEL = '3004dVPNProvider';
+const PROVIDER_LINUX_IFACE = 'wg3004p';
+const PROVIDER_SUBNET = '10.182.0.0/24';
+const PROVIDER_SERVER_IP = '10.182.0.1';
+const PROVIDER_DEFAULT_PORT = 51821;
+const WIN_NETNAT_NAME = 'VPN3004ProviderNAT';
 
 export interface ProviderRuntimeState {
   active: boolean;
   starting: boolean;
   firewallActive: boolean;
   mystIdentity: string | null;
+  publicKey: string | null;
+  endpoint: string | null;
+  upnpMapped: boolean;
   activeSessions: number;
   sharedBytes: number;
   earnedPoints: number;
@@ -21,42 +34,264 @@ export interface ProviderStartPayload {
   token: string;
   nodeId?: string;
   nodeName?: string;
+  customEndpoint?: string;
+  listenPort?: number;
 }
 
 export interface DvpnControllerHooks {
   onProviderStateChange: (state: ProviderRuntimeState) => void;
+  getDataDir: () => string;
+  ensureWindowsWireGuard: () => Promise<string>;
+  findWindowsWgExe: () => string | null;
   enableMacFirewall: (iface: string) => Promise<void>;
   disableMacFirewall: () => Promise<void>;
   beforeConnectP2P: () => Promise<void>;
   afterDisconnectP2P: () => Promise<void>;
 }
 
-interface MystSession {
-  id: string;
-  consumer_id: string;
-  bytes_sent: number;
-  bytes_received: number;
+interface DesiredPeer {
+  device_id: number;
+  user_id: number;
+  username: string;
+  device_name: string;
+  public_key: string;
+  preshared_key: string;
+  assigned_ip: string;
+}
+
+interface UpnpControlInfo {
+  controlUrl: string;
+  serviceType: string;
+  localIp: string;
+}
+
+function generateX25519Keypair(): { privateKey: string; publicKey: string } {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('x25519');
+  const rawPriv = (privateKey.export({ type: 'pkcs8', format: 'der' }) as Buffer)
+    .subarray(-32)
+    .toString('base64');
+  const rawPub = (publicKey.export({ type: 'spki', format: 'der' }) as Buffer)
+    .subarray(-32)
+    .toString('base64');
+  return { privateKey: rawPriv, publicKey: rawPub };
+}
+
+function getLocalLanIpv4(): string | null {
+  const ifaces = os.networkInterfaces();
+  for (const entries of Object.values(ifaces)) {
+    if (!entries) continue;
+    for (const info of entries) {
+      if (info.family === 'IPv4' && !info.internal && !info.address.startsWith('169.254.')) {
+        return info.address;
+      }
+    }
+  }
+  return null;
+}
+
+async function discoverUpnpControl(): Promise<UpnpControlInfo | null> {
+  const localIp = getLocalLanIpv4();
+  if (!localIp) return null;
+
+  const location = await new Promise<string | null>((resolve) => {
+    const sock = dgram.createSocket('udp4');
+    let settled = false;
+    const finish = (val: string | null) => {
+      if (settled) return;
+      settled = true;
+      try {
+        sock.close();
+      } catch {
+        // ignore
+      }
+      resolve(val);
+    };
+
+    const timer = setTimeout(() => finish(null), 1800);
+    sock.on('error', () => {
+      clearTimeout(timer);
+      finish(null);
+    });
+    sock.on('message', (msg) => {
+      const text = msg.toString('utf-8');
+      const m = text.match(/^LOCATION:\s*(.+)$/im);
+      if (m && m[1]) {
+        clearTimeout(timer);
+        finish(m[1].trim());
+      }
+    });
+
+    const query = [
+      'M-SEARCH * HTTP/1.1',
+      'HOST: 239.255.255.250:1900',
+      'MAN: "ssdp:discover"',
+      'MX: 1',
+      'ST: urn:schemas-upnp-org:device:InternetGatewayDevice:1',
+      '',
+      '',
+    ].join('\r\n');
+
+    sock.bind(0, () => {
+      sock.send(Buffer.from(query, 'utf-8'), 1900, '239.255.255.250', (err) => {
+        if (err) {
+          clearTimeout(timer);
+          finish(null);
+        }
+      });
+    });
+  });
+
+  if (!location) return null;
+
+  try {
+    const res = await fetch(location, { signal: AbortSignal.timeout(2200) });
+    if (!res.ok) return null;
+    const xml = await res.text();
+    const serviceRegex = /<service>([\s\S]*?)<\/service>/gi;
+    let match: RegExpExecArray | null;
+    while ((match = serviceRegex.exec(xml)) !== null) {
+      const block = match[1];
+      const typeMatch = block.match(/<serviceType>([^<]+)<\/serviceType>/i);
+      const ctrlMatch = block.match(/<controlURL>([^<]+)<\/controlURL>/i);
+      if (!typeMatch || !ctrlMatch) continue;
+      const st = typeMatch[1].trim();
+      if (
+        st.includes('WANIPConnection') ||
+        st.includes('WANPPPConnection')
+      ) {
+        const resolvedUrl = new URL(ctrlMatch[1].trim(), location).toString();
+        return { controlUrl: resolvedUrl, serviceType: st, localIp };
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function tryUpnpAddUdpMapping(
+  ctrl: UpnpControlInfo,
+  port: number
+): Promise<boolean> {
+  const soap =
+    `<?xml version="1.0"?>` +
+    `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">` +
+    `<s:Body>` +
+    `<u:AddPortMapping xmlns:u="${ctrl.serviceType}">` +
+    `<NewRemoteHost></NewRemoteHost>` +
+    `<NewExternalPort>${port}</NewExternalPort>` +
+    `<NewProtocol>UDP</NewProtocol>` +
+    `<NewInternalPort>${port}</NewInternalPort>` +
+    `<NewInternalClient>${ctrl.localIp}</NewInternalClient>` +
+    `<NewEnabled>1</NewEnabled>` +
+    `<NewPortMappingDescription>3004 dVPN WireGuard Provider</NewPortMappingDescription>` +
+    `<NewLeaseDuration>3600</NewLeaseDuration>` +
+    `</u:AddPortMapping>` +
+    `</s:Body></s:Envelope>`;
+  try {
+    const res = await fetch(ctrl.controlUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'text/xml; charset="utf-8"',
+        SOAPAction: `"${ctrl.serviceType}#AddPortMapping"`,
+      },
+      body: soap,
+      signal: AbortSignal.timeout(2500),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function tryUpnpDeleteUdpMapping(
+  ctrl: UpnpControlInfo,
+  port: number
+): Promise<void> {
+  const soap =
+    `<?xml version="1.0"?>` +
+    `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">` +
+    `<s:Body>` +
+    `<u:DeletePortMapping xmlns:u="${ctrl.serviceType}">` +
+    `<NewRemoteHost></NewRemoteHost>` +
+    `<NewExternalPort>${port}</NewExternalPort>` +
+    `<NewProtocol>UDP</NewProtocol>` +
+    `</u:DeletePortMapping>` +
+    `</s:Body></s:Envelope>`;
+  try {
+    await fetch(ctrl.controlUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'text/xml; charset="utf-8"',
+        SOAPAction: `"${ctrl.serviceType}#DeletePortMapping"`,
+      },
+      body: soap,
+      signal: AbortSignal.timeout(2000),
+    });
+  } catch {
+    // best-effort cleanup
+  }
+}
+
+async function detectPublicIpv4(apiBase: string): Promise<string | null> {
+  try {
+    const res = await fetch('https://api.ipify.org?format=json', { signal: AbortSignal.timeout(3000) });
+    if (res.ok) {
+      const data = (await res.json()) as { ip?: string };
+      if (data.ip && /^\d+\.\d+\.\d+\.\d+$/.test(data.ip.trim())) {
+        return data.ip.trim();
+      }
+    }
+  } catch {
+    // fallback
+  }
+  try {
+    const res = await fetch('https://checkip.amazonaws.com', { signal: AbortSignal.timeout(3000) });
+    if (res.ok) {
+      const txt = (await res.text()).trim();
+      if (/^\d+\.\d+\.\d+\.\d+$/.test(txt)) return txt;
+    }
+  } catch {
+    // fallback
+  }
+  try {
+    const res = await fetch(`${apiBase}/api/v1/my-ip`, { signal: AbortSignal.timeout(3000) });
+    if (res.ok) {
+      const data = (await res.json()) as { ip?: string };
+      if (data.ip && /^\d+\.\d+\.\d+\.\d+$/.test(data.ip.trim())) {
+        return data.ip.trim();
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return null;
 }
 
 export class ElectronDvpnController {
-  private readonly tequilapiUrl: string;
-  private readonly brokerUrl: string;
-  private readonly discoveryUrl: string;
-  private readonly mystBinary: string;
-  private readonly ifaceName: string;
   private readonly hooks: DvpnControllerHooks;
 
-  private mystProc: ChildProcess | null = null;
-  private serviceId: string | null = null;
   private workerTimer: NodeJS.Timeout | null = null;
-  private prevSessionBytes = new Map<string, number>();
-  private activeP2PNodeName: string | null = null;
+  private tickCount = 0;
+  private tickInFlight = false;
+  private activeApiBase: string | null = null;
+  private activeToken: string | null = null;
+  private activeNodeId: string | null = null;
+  private activeNodeName: string | null = null;
+  private activeListenPort: number = PROVIDER_DEFAULT_PORT;
+  private activeUpnpCtrl: UpnpControlInfo | null = null;
+  private providerKeypair: { privateKey: string; publicKey: string } | null = null;
+  private appliedPeers = new Map<string, DesiredPeer>();
+  private prevPeerTransfer = new Map<string, { rx: number; tx: number }>();
 
   private providerState: ProviderRuntimeState = {
     active: false,
     starting: false,
     firewallActive: false,
     mystIdentity: null,
+    publicKey: null,
+    endpoint: null,
+    upnpMapped: false,
     activeSessions: 0,
     sharedBytes: 0,
     earnedPoints: 0,
@@ -65,17 +300,6 @@ export class ElectronDvpnController {
 
   constructor(hooks: DvpnControllerHooks) {
     this.hooks = hooks;
-    this.tequilapiUrl = (process.env.VPN3004_MYST_TEQUILAPI_URL || 'http://127.0.0.1:4050').replace(/\/+$/, '');
-    this.brokerUrl = process.env.VPN3004_MYST_BROKER_URL || 'nats://10.77.0.1:4222';
-    this.discoveryUrl = process.env.VPN3004_MYST_DISCOVERY_URL || 'http://10.77.0.1:8050/api/v3';
-    this.mystBinary =
-      process.env.VPN3004_MYST_BIN ||
-      (process.platform === 'darwin' && fs.existsSync('/opt/homebrew/bin/myst')
-        ? '/opt/homebrew/bin/myst'
-        : process.platform === 'darwin' && fs.existsSync('/usr/local/bin/myst')
-        ? '/usr/local/bin/myst'
-        : 'myst');
-    this.ifaceName = process.env.VPN3004_PROVIDER_IFACE || 'myst0';
   }
 
   getProviderState(): ProviderRuntimeState {
@@ -83,7 +307,7 @@ export class ElectronDvpnController {
   }
 
   isP2PConnected(): boolean {
-    return this.activeP2PNodeName !== null;
+    return false;
   }
 
   private emitProviderState(patch?: Partial<ProviderRuntimeState>): ProviderRuntimeState {
@@ -95,89 +319,191 @@ export class ElectronDvpnController {
     return snapshot;
   }
 
-  private async tequilapi<T>(method: string, path: string, body?: unknown, timeoutMs = 6000): Promise<T> {
-    const res = await fetch(`${this.tequilapiUrl}${path}`, {
-      method,
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    const text = await res.text();
-    if (!res.ok) {
-      throw new Error(`Tequilapi ${method} ${path} 실패 (${res.status}): ${text.slice(0, 180)}`);
+  private getOrCreateProviderKeys(): { privateKey: string; publicKey: string } {
+    if (this.providerKeypair) return this.providerKeypair;
+    const keyFile = path.join(this.hooks.getDataDir(), 'provider_key.json');
+    try {
+      if (fs.existsSync(keyFile)) {
+        const parsed = JSON.parse(fs.readFileSync(keyFile, 'utf-8')) as {
+          privateKey?: string;
+          publicKey?: string;
+        };
+        if (parsed.privateKey && parsed.publicKey) {
+          this.providerKeypair = {
+            privateKey: parsed.privateKey,
+            publicKey: parsed.publicKey,
+          };
+          return this.providerKeypair;
+        }
+      }
+    } catch {
+      // regenerate below
     }
-    return (text ? JSON.parse(text) : {}) as T;
+    const kp = generateX25519Keypair();
+    fs.mkdirSync(path.dirname(keyFile), { recursive: true });
+    fs.writeFileSync(keyFile, JSON.stringify(kp, null, 2), { mode: 0o600 });
+    this.providerKeypair = kp;
+    return kp;
   }
 
-  async isMystHealthy(): Promise<boolean> {
+  private async windowsProviderServiceExists(): Promise<boolean> {
     try {
-      await this.tequilapi('GET', '/healthcheck', undefined, 2000);
-      return true;
+      const { stdout } = await execFileAsync(
+        'sc.exe',
+        ['query', `WireGuardTunnel$${PROVIDER_WIN_TUNNEL}`],
+        { windowsHide: true, timeout: 4000 }
+      );
+      return stdout.includes('SERVICE_NAME');
     } catch {
       return false;
     }
   }
 
-  private async ensureMystDaemon(): Promise<void> {
-    if (await this.isMystHealthy()) return;
+  private async startWireGuardProviderInterface(
+    privateKey: string,
+    listenPort: number
+  ): Promise<void> {
+    const tunnelDir = path.join(this.hooks.getDataDir(), 'tunnels');
+    fs.mkdirSync(tunnelDir, { recursive: true });
 
-    if (!this.mystProc || this.mystProc.killed) {
-      const args = [
-        '--tequilapi.address=127.0.0.1',
-        '--tequilapi.port=4050',
-        `--broker-address=${this.brokerUrl}`,
-        `--discovery.address=${this.discoveryUrl}`,
-        '--discovery.type=api',
-        'daemon',
-      ];
-      try {
-        this.mystProc = spawn(this.mystBinary, args, {
-          stdio: 'ignore',
+    const confContent = [
+      '[Interface]',
+      `PrivateKey = ${privateKey}`,
+      `Address = ${PROVIDER_SERVER_IP}/24`,
+      `ListenPort = ${listenPort}`,
+      '',
+    ].join('\n');
+
+    if (process.platform === 'win32') {
+      const wgExe = await this.hooks.ensureWindowsWireGuard();
+      const confPath = path.join(tunnelDir, `${PROVIDER_WIN_TUNNEL}.conf`);
+      fs.writeFileSync(confPath, confContent, { encoding: 'ascii', mode: 0o600 });
+
+      if (await this.windowsProviderServiceExists()) {
+        await execFileAsync(wgExe, ['/uninstalltunnelservice', PROVIDER_WIN_TUNNEL], {
           windowsHide: true,
-        });
-        this.mystProc.on('error', () => {
-          this.mystProc = null;
-        });
-        this.mystProc.on('exit', () => {
-          this.mystProc = null;
-        });
-      } catch {
-        this.mystProc = null;
+          timeout: 15000,
+        }).catch(() => undefined);
+        await new Promise((r) => setTimeout(r, 800));
       }
+
+      await execFileAsync(wgExe, ['/installtunnelservice', confPath], {
+        windowsHide: true,
+        timeout: 20000,
+      });
+
+      const wgCli = this.hooks.findWindowsWgExe();
+      for (let i = 0; i < 16; i++) {
+        if (wgCli) {
+          try {
+            await execFileAsync(wgCli, ['show', PROVIDER_WIN_TUNNEL], {
+              windowsHide: true,
+              timeout: 2500,
+            });
+            break;
+          } catch {
+            // wait for adapter init
+          }
+        }
+        await new Promise((r) => setTimeout(r, 400));
+      }
+
+      // Enable IPv4 forwarding on both the WireGuard provider NIC and active default-route NIC + Windows NetNat
+      const psScript = [
+        `$prov = Get-NetIPInterface -InterfaceAlias '${PROVIDER_WIN_TUNNEL}' -AddressFamily IPv4 -ErrorAction SilentlyContinue`,
+        `if ($prov) { Set-NetIPInterface -InterfaceIndex $prov.InterfaceIndex -AddressFamily IPv4 -Forwarding Enabled -ErrorAction SilentlyContinue }`,
+        `$defIdx = (Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1).InterfaceIndex`,
+        `if ($defIdx) { Set-NetIPInterface -InterfaceIndex $defIdx -AddressFamily IPv4 -Forwarding Enabled -ErrorAction SilentlyContinue }`,
+        `$existing = Get-NetNat -Name '${WIN_NETNAT_NAME}' -ErrorAction SilentlyContinue`,
+        `if ($existing) { Remove-NetNat -Name '${WIN_NETNAT_NAME}' -Confirm:$false -ErrorAction SilentlyContinue }`,
+        `$anyNat = Get-NetNat -ErrorAction SilentlyContinue`,
+        `if (-not $anyNat) { New-NetNat -Name '${WIN_NETNAT_NAME}' -InternalIPInterfaceAddressPrefix '${PROVIDER_SUBNET}' -ErrorAction Stop | Out-Null }`,
+      ].join('; ');
+      await execFileAsync('powershell.exe', ['-NoProfile', '-Command', psScript], {
+        windowsHide: true,
+        timeout: 15000,
+      });
+      return;
     }
 
-    const deadline = Date.now() + 25_000;
-    while (Date.now() < deadline) {
-      if (await this.isMystHealthy()) return;
-      await new Promise((r) => setTimeout(r, 350));
+    if (process.platform === 'linux') {
+      const confPath = path.join(tunnelDir, `${PROVIDER_LINUX_IFACE}.conf`);
+      fs.writeFileSync(confPath, confContent, { encoding: 'utf-8', mode: 0o600 });
+      await execFileAsync('wg-quick', ['down', confPath]).catch(() => undefined);
+      await execFileAsync('wg-quick', ['up', confPath]);
+      await execFileAsync('sysctl', ['-w', 'net.ipv4.ip_forward=1']).catch(() => undefined);
+      await execFileAsync('iptables', [
+        '-t',
+        'nat',
+        '-C',
+        'POSTROUTING',
+        '-s',
+        PROVIDER_SUBNET,
+        '-j',
+        'MASQUERADE',
+      ]).catch(async () => {
+        await execFileAsync('iptables', [
+          '-t',
+          'nat',
+          '-A',
+          'POSTROUTING',
+          '-s',
+          PROVIDER_SUBNET,
+          '-j',
+          'MASQUERADE',
+        ]);
+      });
+      return;
     }
 
     throw new Error(
-      '로컬 Mysterium(myst) 데몬에 연결할 수 없습니다. myst 바이너리를 설치하거나 데몬을 실행한 뒤 다시 시도해 주세요.'
+      `현재 플랫폼(${process.platform})에서는 WireGuard Provider 공유 모드를 아직 지원하지 않습니다. Windows 또는 Linux/Raspberry Pi에서 실행해 주세요.`
     );
   }
 
-  private async resolveIdentity(): Promise<string> {
-    const data = await this.tequilapi<{ identities?: Array<{ id?: string }> }>('GET', '/identities');
-    let id = data.identities?.find((item) => item?.id)?.id;
-    if (!id) {
-      const created = await this.tequilapi<{ id: string }>('POST', '/identities', { passphrase: '' });
-      id = created.id;
+  private async stopWireGuardProviderInterface(): Promise<void> {
+    if (process.platform === 'win32') {
+      const psCleanup = `Get-NetNat -Name '${WIN_NETNAT_NAME}' -ErrorAction SilentlyContinue | Remove-NetNat -Confirm:$false -ErrorAction SilentlyContinue`;
+      await execFileAsync('powershell.exe', ['-NoProfile', '-Command', psCleanup], {
+        windowsHide: true,
+        timeout: 10000,
+      }).catch(() => undefined);
+
+      if (await this.windowsProviderServiceExists()) {
+        const wgExe = path.join(
+          process.env['ProgramFiles'] || 'C:\\Program Files',
+          'WireGuard',
+          'wireguard.exe'
+        );
+        if (fs.existsSync(wgExe)) {
+          await execFileAsync(wgExe, ['/uninstalltunnelservice', PROVIDER_WIN_TUNNEL], {
+            windowsHide: true,
+            timeout: 15000,
+          }).catch(() => undefined);
+        }
+      }
+      return;
     }
-    if (id) {
-      await this.tequilapi('PUT', `/identities/${encodeURIComponent(id)}/unlock`, { passphrase: '' }).catch(
-        () => undefined
-      );
+
+    if (process.platform === 'linux') {
+      const confPath = path.join(this.hooks.getDataDir(), 'tunnels', `${PROVIDER_LINUX_IFACE}.conf`);
+      await execFileAsync('iptables', [
+        '-t',
+        'nat',
+        '-D',
+        'POSTROUTING',
+        '-s',
+        PROVIDER_SUBNET,
+        '-j',
+        'MASQUERADE',
+      ]).catch(() => undefined);
+      await execFileAsync('wg-quick', ['down', confPath]).catch(() => undefined);
     }
-    return id;
   }
 
-  private async enableFirewallGuard(): Promise<void> {
+  private async enableFirewallGuard(listenPort: number): Promise<void> {
     if (process.platform === 'darwin') {
-      await this.hooks.enableMacFirewall(this.ifaceName);
+      await this.hooks.enableMacFirewall(PROVIDER_LINUX_IFACE);
       return;
     }
     if (process.platform === 'linux') {
@@ -191,7 +517,7 @@ export class ElectronDvpnController {
         ['iptables', '-A', chain, '-m', 'string', '--algo', 'bm', '--string', 'BitTorrent protocol', '-j', 'DROP'],
         ['iptables', '-A', chain, '-m', 'string', '--algo', 'bm', '--string', 'd1:ad2:id20:', '-j', 'DROP'],
         ['iptables', '-A', chain, '-j', 'RETURN'],
-        ['iptables', '-I', 'FORWARD', '1', '-i', this.ifaceName, '-j', chain],
+        ['iptables', '-I', 'FORWARD', '1', '-i', PROVIDER_LINUX_IFACE, '-j', chain],
       ];
       for (const cmd of cmds) {
         await execFileAsync(cmd[0], cmd.slice(1)).catch(() => undefined);
@@ -199,13 +525,55 @@ export class ElectronDvpnController {
       return;
     }
     if (process.platform === 'win32') {
+      await this.disableFirewallGuard();
       const rules = [
-        ['advfirewall', 'firewall', 'add', 'rule', 'name=VPN3004-Provider-Guard-SMTP', 'dir=out', 'action=block', 'protocol=TCP', 'remoteport=25,465,587'],
-        ['advfirewall', 'firewall', 'add', 'rule', 'name=VPN3004-Provider-Guard-BT-TCP', 'dir=out', 'action=block', 'protocol=TCP', 'remoteport=6881-6999'],
-        ['advfirewall', 'firewall', 'add', 'rule', 'name=VPN3004-Provider-Guard-BT-UDP', 'dir=out', 'action=block', 'protocol=UDP', 'remoteport=6881-6999'],
+        [
+          'advfirewall',
+          'firewall',
+          'add',
+          'rule',
+          'name=VPN3004-Provider-WG-In',
+          'dir=in',
+          'action=allow',
+          'protocol=UDP',
+          `localport=${listenPort}`,
+        ],
+        [
+          'advfirewall',
+          'firewall',
+          'add',
+          'rule',
+          'name=VPN3004-Provider-Guard-SMTP',
+          'dir=out',
+          'action=block',
+          'protocol=TCP',
+          'remoteport=25,465,587',
+        ],
+        [
+          'advfirewall',
+          'firewall',
+          'add',
+          'rule',
+          'name=VPN3004-Provider-Guard-BT-TCP',
+          'dir=out',
+          'action=block',
+          'protocol=TCP',
+          'remoteport=6881-6999',
+        ],
+        [
+          'advfirewall',
+          'firewall',
+          'add',
+          'rule',
+          'name=VPN3004-Provider-Guard-BT-UDP',
+          'dir=out',
+          'action=block',
+          'protocol=UDP',
+          'remoteport=6881-6999',
+        ],
       ];
       for (const args of rules) {
-        await execFileAsync('netsh', args).catch(() => undefined);
+        await execFileAsync('netsh', args, { windowsHide: true }).catch(() => undefined);
       }
     }
   }
@@ -218,7 +586,7 @@ export class ElectronDvpnController {
     if (process.platform === 'linux') {
       const chain = 'VPN3004_PROVIDER_GUARD';
       const cmds: string[][] = [
-        ['iptables', '-D', 'FORWARD', '-i', this.ifaceName, '-j', chain],
+        ['iptables', '-D', 'FORWARD', '-i', PROVIDER_LINUX_IFACE, '-j', chain],
         ['iptables', '-F', chain],
         ['iptables', '-X', chain],
       ];
@@ -229,15 +597,84 @@ export class ElectronDvpnController {
     }
     if (process.platform === 'win32') {
       for (const name of [
+        'VPN3004-Provider-WG-In',
         'VPN3004-Provider-Guard-SMTP',
         'VPN3004-Provider-Guard-BT-TCP',
         'VPN3004-Provider-Guard-BT-UDP',
       ]) {
-        await execFileAsync('netsh', ['advfirewall', 'firewall', 'delete', 'rule', `name=${name}`]).catch(
-          () => undefined
-        );
+        await execFileAsync(
+          'netsh',
+          ['advfirewall', 'firewall', 'delete', 'rule', `name=${name}`],
+          { windowsHide: true }
+        ).catch(() => undefined);
       }
     }
+  }
+
+  private getWgCliCommand(): { bin: string; iface: string } {
+    if (process.platform === 'win32') {
+      const found =
+        this.hooks.findWindowsWgExe() ||
+        path.join(process.env['ProgramFiles'] || 'C:\\Program Files', 'WireGuard', 'wg.exe');
+      return { bin: found, iface: PROVIDER_WIN_TUNNEL };
+    }
+    return { bin: 'wg', iface: PROVIDER_LINUX_IFACE };
+  }
+
+  private async applyPeerToWireGuard(peer: DesiredPeer): Promise<void> {
+    const { bin, iface } = this.getWgCliCommand();
+    const args = ['set', iface, 'peer', peer.public_key];
+    let pskTmp: string | null = null;
+    try {
+      if (peer.preshared_key) {
+        pskTmp = path.join(os.tmpdir(), `wg3004_psk_${crypto.randomBytes(6).toString('hex')}`);
+        fs.writeFileSync(pskTmp, `${peer.preshared_key}\n`, { encoding: 'ascii', mode: 0o600 });
+        args.push('preshared-key', pskTmp);
+      }
+      args.push('allowed-ips', `${peer.assigned_ip}/32`);
+      await execFileAsync(bin, args, { windowsHide: true, timeout: 6000 });
+    } finally {
+      if (pskTmp) {
+        try {
+          fs.unlinkSync(pskTmp);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  private async removePeerFromWireGuard(publicKey: string): Promise<void> {
+    const { bin, iface } = this.getWgCliCommand();
+    await execFileAsync(bin, ['set', iface, 'peer', publicKey, 'remove'], {
+      windowsHide: true,
+      timeout: 5000,
+    }).catch(() => undefined);
+  }
+
+  private async readWireGuardTransferStats(): Promise<Map<string, { rx: number; tx: number }>> {
+    const { bin, iface } = this.getWgCliCommand();
+    const result = new Map<string, { rx: number; tx: number }>();
+    try {
+      const { stdout } = await execFileAsync(bin, ['show', iface, 'transfer'], {
+        windowsHide: true,
+        timeout: 4000,
+      });
+      for (const rawLine of stdout.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        const cols = line.split(/\s+/);
+        if (cols.length >= 3) {
+          result.set(cols[0], {
+            rx: Number(cols[1]) || 0,
+            tx: Number(cols[2]) || 0,
+          });
+        }
+      }
+    } catch {
+      // ignore transient read error
+    }
+    return result;
   }
 
   async startProvider(payload: ProviderStartPayload): Promise<ProviderRuntimeState> {
@@ -247,167 +684,248 @@ export class ElectronDvpnController {
 
     this.emitProviderState({ starting: true, lastError: null });
     let firewallEnabled = false;
-    try {
-      await this.ensureMystDaemon();
-      const identity = await this.resolveIdentity();
+    let wgStarted = false;
 
-      await this.enableFirewallGuard();
+    try {
+      const apiBase = payload.apiUrl.replace(/\/+$/, '');
+      const listenPort = payload.listenPort || PROVIDER_DEFAULT_PORT;
+      const kp = this.getOrCreateProviderKeys();
+
+      // Determine public UDP endpoint (custom override > auto UPnP + detected public IP)
+      let endpoint = (payload.customEndpoint || '').trim();
+      let upnpMapped = false;
+      this.activeUpnpCtrl = null;
+
+      if (!endpoint) {
+        const [upnpCtrl, publicIp] = await Promise.all([
+          discoverUpnpControl().catch(() => null),
+          detectPublicIpv4(apiBase).catch(() => null),
+        ]);
+        if (upnpCtrl) {
+          upnpMapped = await tryUpnpAddUdpMapping(upnpCtrl, listenPort);
+          if (upnpMapped) {
+            this.activeUpnpCtrl = upnpCtrl;
+          }
+        }
+        const host = publicIp || getLocalLanIpv4();
+        if (!host) {
+          throw new Error('외부 공인 IP를 확인할 수 없습니다. 네트워크 연결 상태를 확인하거나 외부 주소를 직접 입력해 주세요.');
+        }
+        endpoint = `${host}:${listenPort}`;
+      } else if (!endpoint.includes(':')) {
+        endpoint = `${endpoint}:${listenPort}`;
+      }
+
+      await this.enableFirewallGuard(listenPort);
       firewallEnabled = true;
 
-      const svc = await this.tequilapi<{ id?: string }>('POST', '/services', {
-        provider_id: identity,
-        type: 'wireguard',
-        options: {
-          price_per_gb: 0,
-          price_per_hour: 0,
-        },
-      });
-      this.serviceId = svc.id || null;
-      this.prevSessionBytes.clear();
+      await this.startWireGuardProviderInterface(kp.privateKey, listenPort);
+      wgStarted = true;
+
+      const nodeId =
+        payload.nodeId ||
+        `p2p-${os.hostname().toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'node'}`;
+      const nodeName = payload.nodeName || `${os.hostname()} (P2P)`;
+
+      this.activeApiBase = apiBase;
+      this.activeToken = payload.token;
+      this.activeNodeId = nodeId;
+      this.activeNodeName = nodeName;
+      this.activeListenPort = listenPort;
+      this.appliedPeers.clear();
+      this.prevPeerTransfer.clear();
+      this.tickCount = 0;
 
       this.emitProviderState({
         active: true,
         starting: false,
         firewallActive: true,
-        mystIdentity: identity,
+        mystIdentity: kp.publicKey,
+        publicKey: kp.publicKey,
+        endpoint,
+        upnpMapped,
         activeSessions: 0,
         sharedBytes: 0,
         earnedPoints: 0,
         lastError: null,
       });
 
-      const nodeId = payload.nodeId || `p2p-${os.hostname().toLowerCase().replace(/[^a-z0-9-]/g, '')}`;
-      const nodeName = payload.nodeName || `${os.hostname()} P2P Node`;
-      const apiBase = payload.apiUrl.replace(/\/+$/, '');
-
-      // Immediate first heartbeat + 10-second settlement/heartbeat loop
       const runTick = async () => {
-        if (!this.providerState.active) return;
+        if (!this.providerState.active || this.tickInFlight) return;
+        this.tickInFlight = true;
         try {
-          await this.runProviderTick(apiBase, payload.token, nodeId, nodeName, identity);
+          await this.runProviderTick();
         } catch (err) {
           this.emitProviderState({
             lastError: err instanceof Error ? err.message : String(err),
           });
+        } finally {
+          this.tickInFlight = false;
         }
       };
 
       void runTick();
       this.workerTimer = setInterval(() => {
         void runTick();
-      }, 10_000);
+      }, 3000);
 
       return this.getProviderState();
     } catch (err) {
+      if (wgStarted) {
+        await this.stopWireGuardProviderInterface().catch(() => undefined);
+      }
       if (firewallEnabled) {
-        await this.disableFirewallGuard();
+        await this.disableFirewallGuard().catch(() => undefined);
+      }
+      if (this.activeUpnpCtrl) {
+        await tryUpnpDeleteUdpMapping(this.activeUpnpCtrl, this.activeListenPort).catch(() => undefined);
+        this.activeUpnpCtrl = null;
       }
       return this.emitProviderState({
         active: false,
         starting: false,
         firewallActive: false,
+        endpoint: null,
+        upnpMapped: false,
         lastError: err instanceof Error ? err.message : String(err),
       });
     }
   }
 
-  private async runProviderTick(
-    apiBase: string,
-    token: string,
-    nodeId: string,
-    nodeName: string,
-    identity: string
-  ): Promise<void> {
-    // 1. Poll active sessions & settle deltas (myst 1.43+ returns `items`, older versions return `sessions`)
-    const sessData = await this.tequilapi<{ items?: MystSession[]; sessions?: MystSession[] }>(
-      'GET',
-      '/sessions'
-    ).catch(() => ({
-      items: [],
-      sessions: [],
-    }));
-    const sessions = sessData.items || sessData.sessions || [];
-    const seenIds = new Set<string>();
-    let tickDeltaBytes = 0;
-    let tickEarned = 0;
-
-    for (const s of sessions) {
-      if (!s.id) continue;
-      seenIds.add(s.id);
-      const total = Math.max(0, (s.bytes_sent || 0) + (s.bytes_received || 0));
-      const prev = this.prevSessionBytes.get(s.id) ?? 0;
-      const delta = Math.max(0, total - prev);
-      this.prevSessionBytes.set(s.id, total);
-      if (delta <= 0) continue;
-
-      tickDeltaBytes += delta;
-      const res = await fetch(`${apiBase}/api/v1/billing/settle`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          session_id: s.id,
-          provider_identity: identity,
-          consumer_identity: s.consumer_id,
-          delta_bytes: delta,
-        }),
-        signal: AbortSignal.timeout(5000),
-      });
-      if (res.ok) {
-        const body = (await res.json()) as {
-          action?: string;
-          points_transferred?: number;
-        };
-        if (typeof body.points_transferred === 'number') {
-          tickEarned += body.points_transferred;
-        }
-        if (body.action === 'STOP') {
-          await this.tequilapi('DELETE', `/sessions/${encodeURIComponent(s.id)}`).catch(() => undefined);
-          this.prevSessionBytes.delete(s.id);
-        }
-      }
+  private async runProviderTick(): Promise<void> {
+    if (
+      !this.activeApiBase ||
+      !this.activeToken ||
+      !this.activeNodeId ||
+      !this.activeNodeName ||
+      !this.providerKeypair ||
+      !this.providerState.endpoint
+    ) {
+      return;
     }
 
-    for (const oldId of Array.from(this.prevSessionBytes.keys())) {
-      if (!seenIds.has(oldId)) {
-        this.prevSessionBytes.delete(oldId);
-      }
-    }
+    this.tickCount += 1;
 
-    // 2. Measure RTT to control server & send node heartbeat
+    // 1. Measure HTTP RTT to central Raspberry Pi control plane
     const t0 = Date.now();
-    let rttMs = 25;
+    let rttMs = 20;
     try {
-      await fetch(`${apiBase}/api/v1/ping`, { signal: AbortSignal.timeout(3000) });
+      await fetch(`${this.activeApiBase}/api/v1/ping`, { signal: AbortSignal.timeout(3000) });
       rttMs = Math.max(1, Date.now() - t0);
     } catch {
       rttMs = 150;
     }
 
-    await fetch(`${apiBase}/api/v1/nodes/heartbeat`, {
+    // 2. Send heartbeat & pull authoritative desired_peers from central server
+    const hbRes = await fetch(`${this.activeApiBase}/api/v1/nodes/heartbeat`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${this.activeToken}`,
       },
       body: JSON.stringify({
-        node_id: nodeId,
-        name: nodeName,
+        node_id: this.activeNodeId,
+        name: this.activeNodeName,
         region: 'KR',
         country_flag: '🇰🇷',
-        myst_identity: identity,
+        public_key: this.providerKeypair.publicKey,
+        myst_identity: this.providerKeypair.publicKey,
+        endpoint: this.providerState.endpoint,
+        subnet: PROVIDER_SUBNET,
+        server_ip: PROVIDER_SERVER_IP,
         rtt_ms: rttMs,
         bandwidth_up_mbps: 100.0,
         bandwidth_down_mbps: 100.0,
         packet_loss_pct: 0.0,
+        active_sessions: this.appliedPeers.size,
       }),
       signal: AbortSignal.timeout(5000),
-    }).catch(() => undefined);
+    });
+
+    if (!hbRes.ok) {
+      throw new Error(`중앙 서버 하트비트 오류 (${hbRes.status})`);
+    }
+
+    const hbBody = (await hbRes.json()) as { desired_peers?: DesiredPeer[] };
+    const desiredList = Array.isArray(hbBody.desired_peers) ? hbBody.desired_peers : [];
+    const desiredMap = new Map<string, DesiredPeer>();
+    for (const peer of desiredList) {
+      if (peer.public_key) {
+        desiredMap.set(peer.public_key, peer);
+      }
+    }
+
+    // 3. Reconcile WireGuard peers: add/update new consumers, remove revoked/exhausted ones
+    for (const [pubKey, peer] of desiredMap.entries()) {
+      const prev = this.appliedPeers.get(pubKey);
+      if (
+        !prev ||
+        prev.assigned_ip !== peer.assigned_ip ||
+        prev.preshared_key !== peer.preshared_key
+      ) {
+        await this.applyPeerToWireGuard(peer);
+        this.appliedPeers.set(pubKey, peer);
+      }
+    }
+    for (const existingKey of Array.from(this.appliedPeers.keys())) {
+      if (!desiredMap.has(existingKey)) {
+        await this.removePeerFromWireGuard(existingKey);
+        this.appliedPeers.delete(existingKey);
+        this.prevPeerTransfer.delete(existingKey);
+      }
+    }
+
+    // 4. Every ~9 seconds (every 3rd tick), read `wg show transfer` and settle point deltas
+    let tickDeltaBytes = 0;
+    let tickEarned = 0;
+    if (this.tickCount % 3 === 0 && this.appliedPeers.size > 0) {
+      const transfers = await this.readWireGuardTransferStats();
+      for (const [pubKey, peer] of this.appliedPeers.entries()) {
+        const cur = transfers.get(pubKey);
+        if (!cur) continue;
+        const prev = this.prevPeerTransfer.get(pubKey) || { rx: 0, tx: 0 };
+        const rxDelta = cur.rx >= prev.rx ? cur.rx - prev.rx : cur.rx;
+        const txDelta = cur.tx >= prev.tx ? cur.tx - prev.tx : cur.tx;
+        this.prevPeerTransfer.set(pubKey, cur);
+
+        const totalDelta = rxDelta + txDelta;
+        if (totalDelta <= 0) continue;
+
+        tickDeltaBytes += totalDelta;
+        const settleRes = await fetch(`${this.activeApiBase}/api/v1/billing/settle`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${this.activeToken}`,
+          },
+          body: JSON.stringify({
+            session_id: `wg-${this.activeNodeId}-${peer.device_id}`,
+            consumer_user_id: peer.user_id,
+            node_id: this.activeNodeId,
+            bytes_sent_delta: txDelta,
+            bytes_received_delta: rxDelta,
+          }),
+          signal: AbortSignal.timeout(5000),
+        });
+        if (settleRes.ok) {
+          const settleBody = (await settleRes.json()) as {
+            action?: string;
+            points_transferred?: number;
+          };
+          if (typeof settleBody.points_transferred === 'number') {
+            tickEarned += settleBody.points_transferred;
+          }
+          if (settleBody.action === 'STOP') {
+            await this.removePeerFromWireGuard(pubKey);
+            this.appliedPeers.delete(pubKey);
+            this.prevPeerTransfer.delete(pubKey);
+          }
+        }
+      }
+    }
 
     this.emitProviderState({
-      activeSessions: sessions.length,
+      activeSessions: this.appliedPeers.size,
       sharedBytes: this.providerState.sharedBytes + tickDeltaBytes,
       earnedPoints: Number((this.providerState.earnedPoints + tickEarned).toFixed(4)),
       lastError: null,
@@ -419,67 +937,56 @@ export class ElectronDvpnController {
       clearInterval(this.workerTimer);
       this.workerTimer = null;
     }
+
+    const apiBase = this.activeApiBase;
+    const token = this.activeToken;
+    const nodeId = this.activeNodeId;
+
     try {
-      if (this.serviceId) {
-        await this.tequilapi('DELETE', `/services/${encodeURIComponent(this.serviceId)}`).catch(() => undefined);
-        this.serviceId = null;
+      if (apiBase && token && nodeId) {
+        await fetch(`${apiBase}/api/v1/nodes/${encodeURIComponent(nodeId)}/offline`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(3000),
+        }).catch(() => undefined);
+      }
+      await this.stopWireGuardProviderInterface().catch(() => undefined);
+      if (this.activeUpnpCtrl) {
+        await tryUpnpDeleteUdpMapping(this.activeUpnpCtrl, this.activeListenPort).catch(() => undefined);
+        this.activeUpnpCtrl = null;
       }
     } finally {
-      await this.disableFirewallGuard();
-      this.prevSessionBytes.clear();
+      await this.disableFirewallGuard().catch(() => undefined);
+      this.appliedPeers.clear();
+      this.prevPeerTransfer.clear();
+      this.activeApiBase = null;
+      this.activeToken = null;
+      this.activeNodeId = null;
+      this.activeNodeName = null;
     }
 
     return this.emitProviderState({
       active: false,
       starting: false,
       firewallActive: false,
+      endpoint: null,
+      upnpMapped: false,
       activeSessions: 0,
       lastError: null,
     });
   }
 
-  async connectP2P(payload: {
-    providerId: string;
-    nodeName: string;
-    consumerId?: string;
-  }): Promise<{ connected: boolean; nodeName: string }> {
-    await this.hooks.beforeConnectP2P();
-    try {
-      await this.ensureMystDaemon();
-      const consumerId = payload.consumerId || (await this.resolveIdentity());
-      await this.tequilapi('PUT', '/connection', {
-        consumer_id: consumerId,
-        provider_id: payload.providerId,
-        service_type: 'wireguard',
-      });
-      this.activeP2PNodeName = payload.nodeName;
-      return { connected: true, nodeName: payload.nodeName };
-    } catch (err) {
-      await this.hooks.afterDisconnectP2P().catch(() => undefined);
-      this.activeP2PNodeName = null;
-      throw err;
-    }
+  async connectP2P(_payload?: unknown): Promise<{ connected: boolean; nodeName: string }> {
+    throw new Error('P2P 노드는 이제 표준 WireGuard 터널로 직접 연결됩니다.');
   }
 
   async disconnectP2P(): Promise<void> {
-    try {
-      await this.tequilapi('DELETE', '/connection').catch(() => undefined);
-    } finally {
-      this.activeP2PNodeName = null;
-      await this.hooks.afterDisconnectP2P().catch(() => undefined);
-    }
+    await this.hooks.afterDisconnectP2P().catch(() => undefined);
   }
 
   async shutdown(): Promise<void> {
     if (this.providerState.active || this.providerState.firewallActive) {
       await this.stopProvider();
-    }
-    if (this.activeP2PNodeName) {
-      await this.disconnectP2P();
-    }
-    if (this.mystProc && !this.mystProc.killed) {
-      this.mystProc.kill('SIGTERM');
-      this.mystProc = null;
     }
   }
 }

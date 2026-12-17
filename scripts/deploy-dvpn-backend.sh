@@ -100,7 +100,7 @@ Wants=3004-dvpn-api.service
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/cloudflared tunnel --no-autoupdate --url http://127.0.0.1:${PORT}
+ExecStart=/usr/bin/cloudflared tunnel --no-autoupdate --protocol http2 --url http://127.0.0.1:${PORT}
 Restart=always
 RestartSec=5
 

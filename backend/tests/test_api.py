@@ -383,6 +383,130 @@ class TestControlPlaneAPI(unittest.TestCase):
             self.assertEqual(summary["points"], 0.0)
             self.assertGreaterEqual(len(summary["ledger"]), 2)
 
+    def test_pure_wireguard_p2p_provider_and_consumer_flow(self) -> None:
+        import base64
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            wg_conf = root / "wg0.conf"
+            wg_conf.write_text("[Interface]\nAddress = 10.77.0.1/24\nListenPort = 51820\nPrivateKey = K\n", encoding="utf-8")
+            app = create_app(data_dir=root / "data", wg_conf_path=wg_conf)
+            client = TestClient(app)
+
+            prov_pub = base64.b64encode(b"\x11" * 32).decode("ascii")
+            cons_pub = base64.b64encode(b"\x22" * 32).decode("ascii")
+
+            boot = client.post("/api/v1/auth/bootstrap", json={"username": "homeA", "password": "StrongPass123"})
+            prov_hdr = {"Authorization": f"Bearer {boot.json()['access_token']}"}
+            inv = client.post("/api/v1/admin/invites", headers=prov_hdr, json={"memo": "friendB", "max_uses": 1})
+            reg = client.post(
+                "/api/v1/auth/register",
+                json={"username": "friendB", "password": "StrongPass123", "invite_code": inv.json()["code"]},
+            )
+            cons_id = reg.json()["user"]["id"]
+            cons_hdr = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+            # 1. Provider A registers its WireGuard public key & UDP endpoint via heartbeat
+            hb1 = client.post(
+                "/api/v1/nodes/heartbeat",
+                headers=prov_hdr,
+                json={
+                    "node_id": "p2p-home-a",
+                    "name": "Home A (P2P)",
+                    "region": "KR",
+                    "public_key": prov_pub,
+                    "endpoint": "203.0.113.10:51821",
+                    "subnet": "10.182.0.0/24",
+                    "server_ip": "10.182.0.1",
+                    "rtt_ms": 14.0,
+                    "packet_loss_pct": 0.0,
+                },
+            )
+            self.assertEqual(hb1.status_code, 200)
+            self.assertTrue(hb1.json()["healthy"])
+            self.assertEqual(hb1.json()["desired_peers"], [])
+
+            # 2. Friend B sees Home A as p2p_provider with WireGuard public_key
+            nodes = client.get("/api/v1/nodes", headers=cons_hdr).json()
+            p2p_node = next(n for n in nodes if n["id"] == "p2p-home-a")
+            self.assertEqual(p2p_node["node_type"], "p2p_provider")
+            self.assertEqual(p2p_node["public_key"], prov_pub)
+            self.assertEqual(p2p_node["endpoint"], "203.0.113.10:51821")
+
+            # 3. Friend B connects to Home A via standard /api/v1/connect (no RemoteNodeAgentClient!)
+            conn = client.post(
+                "/api/v1/connect",
+                headers=cons_hdr,
+                json={
+                    "node_id": "p2p-home-a",
+                    "device_uid": "win-friend-b",
+                    "device_name": "Friend PC",
+                    "platform": "windows",
+                    "mode": "full",
+                    "client_public_key": cons_pub,
+                },
+            )
+            self.assertEqual(conn.status_code, 200)
+            cdata = conn.json()
+            self.assertEqual(cdata["server_public_key"], prov_pub)
+            self.assertEqual(cdata["endpoint"], "203.0.113.10:51821")
+            self.assertEqual(cdata["assigned_ip"], "10.182.0.2")
+            self.assertIn(f"PublicKey = {prov_pub}", cdata["config"])
+            self.assertIn("Endpoint = 203.0.113.10:51821", cdata["config"])
+
+            # 4. Home A's next heartbeat receives Friend B in desired_peers
+            hb2 = client.post(
+                "/api/v1/nodes/heartbeat",
+                headers=prov_hdr,
+                json={
+                    "node_id": "p2p-home-a",
+                    "name": "Home A (P2P)",
+                    "region": "KR",
+                    "public_key": prov_pub,
+                    "endpoint": "203.0.113.10:51821",
+                    "rtt_ms": 12.0,
+                    "packet_loss_pct": 0.0,
+                },
+            )
+            self.assertEqual(hb2.status_code, 200)
+            peers = hb2.json()["desired_peers"]
+            self.assertEqual(len(peers), 1)
+            self.assertEqual(peers[0]["public_key"], cons_pub)
+            self.assertEqual(peers[0]["assigned_ip"], "10.182.0.2")
+            self.assertEqual(peers[0]["user_id"], cons_id)
+
+            # 5. Zero points removes peer from desired_peers and blocks reconnect
+            with app.state.db.conn() as c:
+                c.execute("UPDATE users SET points = 0.0 WHERE id = ?", (cons_id,))
+            hb3 = client.post(
+                "/api/v1/nodes/heartbeat",
+                headers=prov_hdr,
+                json={
+                    "node_id": "p2p-home-a",
+                    "public_key": prov_pub,
+                    "endpoint": "203.0.113.10:51821",
+                    "rtt_ms": 12.0,
+                },
+            )
+            self.assertEqual(hb3.json()["desired_peers"], [])
+            blocked = client.post(
+                "/api/v1/connect",
+                headers=cons_hdr,
+                json={
+                    "node_id": "p2p-home-a",
+                    "device_uid": "win-friend-b",
+                    "device_name": "Friend PC",
+                    "platform": "windows",
+                },
+            )
+            self.assertEqual(blocked.status_code, 402)
+
+            # 6. Provider goes offline -> immediately removed from /api/v1/nodes
+            off = client.post("/api/v1/nodes/p2p-home-a/offline", headers=prov_hdr)
+            self.assertEqual(off.status_code, 200)
+            after_ids = [n["id"] for n in client.get("/api/v1/nodes", headers=prov_hdr).json()]
+            self.assertNotIn("p2p-home-a", after_ids)
+
 
 if __name__ == "__main__":
     unittest.main()

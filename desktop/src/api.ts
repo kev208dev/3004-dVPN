@@ -150,9 +150,22 @@ async function requestJson<T>(
       if (typeof errBody?.detail === 'string') {
         detail = errBody.detail;
       } else if (Array.isArray(errBody?.detail) && errBody.detail.length > 0) {
-        const firstMsg = errBody.detail[0]?.msg;
+        const firstErr = errBody.detail[0];
+        const firstMsg = firstErr?.msg;
+        const loc = Array.isArray(firstErr?.loc) ? String(firstErr.loc[firstErr.loc.length - 1] || '') : '';
         if (typeof firstMsg === 'string') {
-          detail = firstMsg.replace(/^Value error,\s*/i, '');
+          const cleaned = firstMsg.replace(/^Value error,\s*/i, '');
+          if (/String should match pattern/i.test(cleaned) && loc === 'username') {
+            detail = '아이디는 영문, 숫자, 밑줄(_), 하이픈(-)만 사용할 수 있습니다.';
+          } else if (/String should have at least/i.test(cleaned) && loc === 'username') {
+            detail = '아이디는 3~32자로 입력해 주세요.';
+          } else if (/String should have at least/i.test(cleaned) && loc === 'invite_code') {
+            detail = '관리자에게 받은 초대코드를 정확히 입력해 주세요.';
+          } else if (/String should match pattern/i.test(cleaned)) {
+            detail = '입력 형식이 올바르지 않습니다. 영문과 숫자로 다시 입력해 주세요.';
+          } else {
+            detail = cleaned;
+          }
         }
       }
     } catch {

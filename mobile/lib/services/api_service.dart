@@ -54,7 +54,28 @@ class ApiService {
         if (detail is List && detail.isNotEmpty) {
           final first = detail.first;
           if (first is Map && first['msg'] is String) {
-            return (first['msg'] as String).replaceFirst(RegExp(r'^Value error,\s*', caseSensitive: false), '');
+            final cleaned = (first['msg'] as String).replaceFirst(
+              RegExp(r'^Value error,\s*', caseSensitive: false),
+              '',
+            );
+            final locList = first['loc'] is List ? (first['loc'] as List) : const [];
+            final loc = locList.isNotEmpty ? locList.last.toString() : '';
+            if (RegExp(r'String should match pattern', caseSensitive: false).hasMatch(cleaned) &&
+                loc == 'username') {
+              return '아이디는 영문, 숫자, 밑줄(_), 하이픈(-)만 사용할 수 있습니다.';
+            }
+            if (RegExp(r'String should have at least', caseSensitive: false).hasMatch(cleaned) &&
+                loc == 'username') {
+              return '아이디는 3~32자로 입력해 주세요.';
+            }
+            if (RegExp(r'String should have at least', caseSensitive: false).hasMatch(cleaned) &&
+                loc == 'invite_code') {
+              return '관리자에게 받은 초대코드를 정확히 입력해 주세요.';
+            }
+            if (RegExp(r'String should match pattern', caseSensitive: false).hasMatch(cleaned)) {
+              return '입력 형식이 올바르지 않습니다. 영문과 숫자로 다시 입력해 주세요.';
+            }
+            return cleaned;
           }
         }
         return detail.toString();

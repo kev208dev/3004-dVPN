@@ -1,3 +1,13 @@
+/* SUIT (SIL OFL 1.1) — 앱에 포함된 가변 폰트. 라이선스: ./fonts/SUIT-LICENSE.txt */
+@font-face {
+  font-family: 'SUIT Variable';
+  src: url('./fonts/SUIT-Variable.woff2') format('woff2-variations'),
+    url('./fonts/SUIT-Variable.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   --bg-canvas: #09090b;
   --bg-rail: #0d0d10;
@@ -13,8 +23,8 @@
   --accent-green-soft: rgba(34, 197, 94, 0.12);
   --accent-amber: #f59e0b;
   --accent-danger: #ef4444;
-  --font-sans: -apple-system, BlinkMacSystemFont, 'Pretendard', 'Segoe UI', Inter, sans-serif;
-  --font-mono: 'JetBrains Mono', 'SF Mono', 'Cascadia Mono', Consolas, monospace;
+  --font-sans: 'SUIT Variable', -apple-system, BlinkMacSystemFont, 'Pretendard', 'Segoe UI', Inter, sans-serif;
+  --font-mono: 'SUIT Variable', 'JetBrains Mono', 'SF Mono', 'Cascadia Mono', Consolas, monospace;
 }
 
 * {
@@ -29,6 +39,7 @@ body {
   background: var(--bg-canvas);
   color: var(--text-primary);
   font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
   height: 100vh;
   overflow: hidden;
   font-size: 13.5px;
@@ -586,11 +597,10 @@ input, button, select {
 
 .hero-card {
   flex: 1;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
-  border-radius: 16px;
-  padding: 28px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 12px 0 8px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1364,4 +1374,24 @@ input, button, select {
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.03);
   border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+/* Inline field validation warnings & subtle gray rule hints */
+.input.input-error {
+  border-color: rgba(248, 113, 113, 0.78) !important;
+  box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.16);
+}
+
+.field-error-text {
+  margin-top: 5px;
+  font-size: 11.5px;
+  color: #f87171;
+  line-height: 1.4;
+}
+
+.field-hint-text {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.4;
 }

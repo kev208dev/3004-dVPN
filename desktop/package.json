@@ -1,6 +1,6 @@
 {
   "name": "vpn3004-dvpn-desktop",
-  "version": "2.2.2",
+  "version": "2.3.0",
   "author": "kev208dev",
   "description": "3004 dVPN — Hybrid P2P Decentralized VPN Desktop Client",
   "main": "dist-electron/main.js",

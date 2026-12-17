@@ -35,7 +35,7 @@ const _textSecondary = Color(0xFFA1A1AA);
 const _textMuted = Color(0xFF71717A);
 
 const _monoStyle = TextStyle(
-  fontFamily: 'monospace',
+  fontFamily: 'SUIT',
   fontFeatures: [FontFeature.tabularFigures()],
 );
 
@@ -128,6 +128,7 @@ class Vpn3004App extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         brightness: Brightness.dark,
+        fontFamily: 'SUIT',
         scaffoldBackgroundColor: _bgCanvas,
         colorScheme: const ColorScheme.dark(
           primary: _textPrimary,
@@ -390,6 +391,9 @@ class _AuthScreenState extends State<AuthScreen> {
   int _step = 1;
   bool _registerMode = false;
   bool _bootstrapRequired = false;
+  String? _userError;
+  String? _passError;
+  String? _inviteError;
   bool _serverOnline = false;
   bool _probing = false;
   bool _loading = false;
@@ -458,6 +462,25 @@ class _AuthScreenState extends State<AuthScreen> {
     }
   }
 
+  String? _validateUsername(String raw) {
+    final u = raw.trim();
+    if (u.isEmpty) return '아이디를 입력해 주세요.';
+    if (u.length < 3 || u.length > 32) return '아이디는 3~32자로 입력해 주세요.';
+    if (!RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(u)) {
+      return '아이디는 영문, 숫자, 밑줄(_), 하이픈(-)만 사용할 수 있습니다.';
+    }
+    return null;
+  }
+
+  String? _validatePassword(String pw) {
+    if (pw.isEmpty) return '비밀번호를 입력해 주세요.';
+    if (pw.length < 10) return '비밀번호는 10자 이상이어야 합니다.';
+    if (!RegExp(r'[A-Za-z]').hasMatch(pw) || !RegExp(r'\d').hasMatch(pw)) {
+      return '비밀번호에 영문과 숫자를 모두 포함해 주세요.';
+    }
+    return null;
+  }
+
   Future<void> _handleNext() async {
     if (_step == 1) {
       final ok = _serverOnline ? true : await _probeServer();
@@ -467,19 +490,23 @@ class _AuthScreenState extends State<AuthScreen> {
     if (_step == 2) {
       final username = _userCtrl.text.trim();
       final password = _passCtrl.text;
-      if (username.isEmpty || password.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('아이디와 비밀번호를 입력해 주세요.')),
-        );
-        return;
-      }
-      if ((_bootstrapRequired || _registerMode) &&
-          (password.length < 10 ||
-              !RegExp(r'[A-Za-z]').hasMatch(password) ||
-              !RegExp(r'\d').hasMatch(password))) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('비밀번호는 10자 이상이며 영문과 숫자를 모두 포함해야 합니다.')),
-        );
+      final isSignup = _bootstrapRequired || _registerMode;
+      final uErr = isSignup
+          ? _validateUsername(username)
+          : (username.isEmpty ? '아이디를 입력해 주세요.' : null);
+      final pErr = isSignup
+          ? _validatePassword(password)
+          : (password.isEmpty ? '비밀번호를 입력해 주세요.' : null);
+      final iErr = (!_bootstrapRequired && _registerMode && _inviteCtrl.text.trim().isEmpty)
+          ? '관리자에게 받은 초대코드를 입력해 주세요.'
+          : null;
+
+      setState(() {
+        _userError = uErr;
+        _passError = pErr;
+        _inviteError = iErr;
+      });
+      if (uErr != null || pErr != null || iErr != null) {
         return;
       }
       setState(() => _loading = true);
@@ -831,32 +858,78 @@ class _AuthScreenState extends State<AuthScreen> {
             child: Row(
               children: [
                 Expanded(
-                  child: _segTab('로그인', !_registerMode, () => setState(() => _registerMode = false)),
+                  child: _segTab(
+                    '로그인',
+                    !_registerMode,
+                    () => setState(() {
+                      _registerMode = false;
+                      _userError = null;
+                      _passError = null;
+                      _inviteError = null;
+                    }),
+                  ),
                 ),
                 Expanded(
-                  child: _segTab('초대코드 가입', _registerMode, () => setState(() => _registerMode = true)),
+                  child: _segTab(
+                    '초대코드 가입',
+                    _registerMode,
+                    () => setState(() {
+                      _registerMode = true;
+                      _userError = null;
+                      _passError = null;
+                      _inviteError = null;
+                    }),
+                  ),
                 ),
               ],
             ),
           ),
-        _inputField('아이디', _userCtrl),
+        _inputField(
+          '아이디',
+          _userCtrl,
+          hint: (_bootstrapRequired || _registerMode) ? '영문, 숫자, _, - (3~32자)' : null,
+          errorText: _userError,
+          helperText: (_bootstrapRequired || _registerMode) && _userError == null
+              ? '영문, 숫자, 밑줄(_), 하이픈(-) 3~32자'
+              : null,
+          onChanged: (v) {
+            if (_bootstrapRequired || _registerMode) {
+              setState(() => _userError = v.trim().isEmpty ? null : _validateUsername(v));
+            } else if (_userError != null) {
+              setState(() => _userError = null);
+            }
+          },
+        ),
         const SizedBox(height: 12),
         _inputField(
           '비밀번호',
           _passCtrl,
           obscure: true,
           hint: (_bootstrapRequired || _registerMode) ? '10자 이상 (영문 + 숫자 포함)' : null,
+          errorText: _passError,
+          helperText: (_bootstrapRequired || _registerMode)
+              ? '비밀번호 규칙: 10자 이상, 영문과 숫자를 모두 포함'
+              : null,
+          onChanged: (v) {
+            if (_bootstrapRequired || _registerMode) {
+              setState(() => _passError = v.isEmpty ? null : _validatePassword(v));
+            } else if (_passError != null) {
+              setState(() => _passError = null);
+            }
+          },
         ),
-        if (_bootstrapRequired || _registerMode) ...[
-          const SizedBox(height: 6),
-          const Text(
-            '보안을 위해 10자 이상, 영문과 숫자를 모두 포함해 주세요.',
-            style: TextStyle(fontSize: 11.5, color: _textMuted),
-          ),
-        ],
         if (_registerMode && !_bootstrapRequired) ...[
           const SizedBox(height: 12),
-          _inputField('초대코드', _inviteCtrl, mono: true, hint: '3004-XXXX-XXXX'),
+          _inputField(
+            '초대코드',
+            _inviteCtrl,
+            mono: true,
+            hint: '3004-XXXX-XXXX',
+            errorText: _inviteError,
+            onChanged: (_) {
+              if (_inviteError != null) setState(() => _inviteError = null);
+            },
+          ),
         ],
       ],
     );
@@ -923,7 +996,11 @@ class _AuthScreenState extends State<AuthScreen> {
     bool obscure = false,
     bool mono = false,
     String? hint,
+    String? errorText,
+    String? helperText,
+    ValueChanged<String>? onChanged,
   }) {
+    final hasError = errorText != null && errorText.isNotEmpty;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -932,6 +1009,7 @@ class _AuthScreenState extends State<AuthScreen> {
         TextField(
           controller: ctrl,
           obscureText: obscure,
+          onChanged: onChanged,
           style: mono ? _monoStyle.copyWith(fontSize: 13) : const TextStyle(fontSize: 13.5),
           decoration: InputDecoration(
             hintText: hint,
@@ -941,14 +1019,28 @@ class _AuthScreenState extends State<AuthScreen> {
             contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
             enabledBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(8),
-              borderSide: const BorderSide(color: _borderSubtle),
+              borderSide: BorderSide(color: hasError ? const Color(0xCCF87171) : _borderSubtle),
             ),
             focusedBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(8),
-              borderSide: const BorderSide(color: _borderStrong),
+              borderSide: BorderSide(color: hasError ? const Color(0xFFF87171) : _borderStrong),
             ),
           ),
         ),
+        if (hasError) ...[
+          const SizedBox(height: 5),
+          Text(
+            errorText,
+            style: const TextStyle(fontSize: 11.5, color: Color(0xFFF87171)),
+          ),
+        ],
+        if (helperText != null && helperText.isNotEmpty) ...[
+          const SizedBox(height: 4),
+          Text(
+            helperText,
+            style: const TextStyle(fontSize: 11, color: _textMuted),
+          ),
+        ],
       ],
     );
   }
@@ -1842,7 +1934,7 @@ class _MainWorkspaceState extends State<MainWorkspace> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '$ip · ${!enabled ? '차단됨' : (online ? '접속 중' : '대기')} · ↓${_fmtBytes(rx)} ↑${_fmtBytes(tx)}',
+                        '$ip · ${!enabled ? '차단됨' : (online ? '온라인' : '오프라인')} · ↓${_fmtBytes(rx)} ↑${_fmtBytes(tx)}',
                         style: _monoStyle.copyWith(fontSize: 11, color: _textMuted),
                       ),
                     ],

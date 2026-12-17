@@ -190,6 +190,9 @@ export const App: React.FC = () => {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [inviteCode, setInviteCode] = useState('');
+  const [usernameError, setUsernameError] = useState<string | null>(null);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [inviteError, setInviteError] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [probing, setProbing] = useState(false);
@@ -884,20 +887,64 @@ export const App: React.FC = () => {
     setTimeout(() => refreshPublicIp(settings.apiUrl), 1200);
   };
 
+  const isValidUsername = (u: string): boolean => /^[a-zA-Z0-9_-]{3,32}$/.test(u.trim());
+
+  const getUsernameError = (u: string): string | null => {
+    const trimmed = u.trim();
+    if (!trimmed) return '아이디를 입력해 주세요.';
+    if (trimmed.length < 3 || trimmed.length > 32) return '아이디는 3~32자로 입력해 주세요.';
+    if (!/^[a-zA-Z0-9_-]+$/.test(trimmed)) {
+      return '아이디는 영문, 숫자, 밑줄(_), 하이픈(-)만 사용할 수 있습니다.';
+    }
+    return null;
+  };
+
   const isStrongPassword = (pw: string): boolean =>
     pw.length >= 10 && /[A-Za-z]/.test(pw) && /\d/.test(pw);
 
+  const getPasswordError = (pw: string): string | null => {
+    if (!pw) return '비밀번호를 입력해 주세요.';
+    if (pw.length < 10) return '비밀번호는 10자 이상이어야 합니다.';
+    if (!/[A-Za-z]/.test(pw) || !/\d/.test(pw)) {
+      return '비밀번호에 영문과 숫자를 모두 포함해 주세요.';
+    }
+    return null;
+  };
+
   const runStep2Auth = async (): Promise<boolean> => {
-    if (!username.trim() || !password) {
-      setAuthError('아이디와 비밀번호를 모두 입력해 주세요.');
+    const isSignup = bootstrapMode || authTab === 'register';
+    let hasFieldError = false;
+
+    if (isSignup) {
+      const uErr = getUsernameError(username);
+      setUsernameError(uErr);
+      if (uErr) hasFieldError = true;
+
+      const pErr = getPasswordError(password);
+      setPasswordError(pErr);
+      if (pErr) hasFieldError = true;
+
+      if (!bootstrapMode && authTab === 'register') {
+        const iErr = !inviteCode.trim() ? '관리자에게 받은 초대코드를 입력해 주세요.' : null;
+        setInviteError(iErr);
+        if (iErr) hasFieldError = true;
+      } else {
+        setInviteError(null);
+      }
+    } else {
+      const uErr = !username.trim() ? '아이디를 입력해 주세요.' : null;
+      const pErr = !password ? '비밀번호를 입력해 주세요.' : null;
+      setUsernameError(uErr);
+      setPasswordError(pErr);
+      setInviteError(null);
+      if (uErr || pErr) hasFieldError = true;
+    }
+
+    if (hasFieldError) {
+      setAuthError(null);
       return false;
     }
-    if ((bootstrapMode || authTab === 'register') && !isStrongPassword(password)) {
-      setAuthError('비밀번호는 10자 이상이며 영문과 숫자를 모두 포함해야 합니다.');
-      return false;
-    }
-    if (!bootstrapMode && authTab === 'register' && !inviteCode.trim()) {
-      setAuthError('관리자에게 받은 초대코드를 입력해 주세요.');
+    if (isSignup && (!isValidUsername(username) || !isStrongPassword(password))) {
       return false;
     }
     setAuthBusy(true);
@@ -1335,6 +1382,9 @@ export const App: React.FC = () => {
                     onClick={() => {
                       setAuthTab('login');
                       setAuthError(null);
+                      setUsernameError(null);
+                      setPasswordError(null);
+                      setInviteError(null);
                     }}
                   >
                     로그인
@@ -1345,6 +1395,9 @@ export const App: React.FC = () => {
                     onClick={() => {
                       setAuthTab('register');
                       setAuthError(null);
+                      setUsernameError(null);
+                      setPasswordError(null);
+                      setInviteError(null);
                     }}
                   >
                     초대코드 가입
@@ -1355,25 +1408,51 @@ export const App: React.FC = () => {
               <div className="field">
                 <label className="field-label">아이디</label>
                 <input
-                  className="input"
+                  className={`input ${usernameError ? 'input-error' : ''}`}
                   value={username}
-                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder={
+                    bootstrapMode || authTab === 'register'
+                      ? '영문, 숫자, _, - (3~32자)'
+                      : '아이디 입력'
+                  }
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setUsername(next);
+                    if (bootstrapMode || authTab === 'register') {
+                      setUsernameError(next.trim() ? getUsernameError(next) : null);
+                    } else {
+                      setUsernameError(null);
+                    }
+                  }}
                   autoFocus
                 />
+                {usernameError ? (
+                  <div className="field-error-text">{usernameError}</div>
+                ) : (bootstrapMode || authTab === 'register') ? (
+                  <div className="field-hint-text">영문, 숫자, 밑줄(_), 하이픈(-) 3~32자</div>
+                ) : null}
               </div>
 
               <div className="field">
                 <label className="field-label">비밀번호</label>
                 <input
                   type="password"
-                  className="input"
+                  className={`input ${passwordError ? 'input-error' : ''}`}
                   value={password}
                   placeholder={
                     bootstrapMode || authTab === 'register'
                       ? '10자 이상 (영문 + 숫자 포함)'
                       : '비밀번호 입력'
                   }
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setPassword(next);
+                    if (bootstrapMode || authTab === 'register') {
+                      setPasswordError(next ? getPasswordError(next) : null);
+                    } else {
+                      setPasswordError(null);
+                    }
+                  }}
                   onKeyDown={async (e) => {
                     if (e.key === 'Enter' && !authBusy) {
                       const ok = await runStep2Auth();
@@ -1381,9 +1460,10 @@ export const App: React.FC = () => {
                     }
                   }}
                 />
+                {passwordError && <div className="field-error-text">{passwordError}</div>}
                 {(bootstrapMode || authTab === 'register') && (
-                  <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>
-                    보안을 위해 10자 이상, 영문과 숫자를 모두 포함해 주세요.
+                  <div className="field-hint-text">
+                    비밀번호 규칙: 10자 이상, 영문과 숫자를 모두 포함
                   </div>
                 )}
               </div>
@@ -1392,11 +1472,15 @@ export const App: React.FC = () => {
                 <div className="field">
                   <label className="field-label">초대코드</label>
                   <input
-                    className="input mono"
+                    className={`input mono ${inviteError ? 'input-error' : ''}`}
                     value={inviteCode}
-                    onChange={(e) => setInviteCode(e.target.value)}
+                    onChange={(e) => {
+                      setInviteCode(e.target.value);
+                      if (inviteError) setInviteError(null);
+                    }}
                     placeholder="3004-XXXX-XXXX"
                   />
+                  {inviteError && <div className="field-error-text">{inviteError}</div>}
                 </div>
               )}
 
@@ -2151,7 +2235,7 @@ export const App: React.FC = () => {
                                       <span
                                         className={`status-dot ${d.enabled && d.online ? 'online' : ''}`}
                                       />
-                                      {!d.enabled ? '차단됨' : d.online ? '접속 중' : '대기'}
+                                      {!d.enabled ? '차단됨' : d.online ? '온라인' : '오프라인'}
                                     </span>
                                   </td>
                                   <td className="mono cell-nowrap">
@@ -2997,7 +3081,7 @@ export const App: React.FC = () => {
                                 <span
                                   className={`status-dot ${d.enabled && d.online ? 'online' : ''}`}
                                 />
-                                {!d.enabled ? '차단됨' : d.online ? '활성' : '유휴'}
+                                {!d.enabled ? '차단됨' : d.online ? '온라인' : '오프라인'}
                               </span>
                             </td>
                             <td className="mono cell-nowrap">

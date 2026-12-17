@@ -10,7 +10,17 @@ from pydantic import BaseModel, Field, field_validator
 from .auth import PASSWORD_MIN_LENGTH, validate_password_strength
 
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+_USERNAME_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
 _WG_KEY_RE = re.compile(r"^[A-Za-z0-9+/]{43}=$")
+
+
+def _validate_username(value: str) -> str:
+    cleaned = value.strip()
+    if len(cleaned) < 3 or len(cleaned) > 32:
+        raise ValueError("아이디는 3~32자로 입력해 주세요.")
+    if not _USERNAME_RE.match(cleaned):
+        raise ValueError("아이디는 영문, 숫자, 밑줄(_), 하이픈(-)만 사용할 수 있습니다.")
+    return cleaned
 
 
 def _validate_single_line_text(value: str, field_label: str) -> str:
@@ -36,8 +46,13 @@ def _validate_wg_public_key(value: str) -> str:
 
 
 class BootstrapRequest(BaseModel):
-    username: str = Field(..., min_length=3, max_length=32, pattern=r"^[a-zA-Z0-9_-]+$")
+    username: str = Field(..., max_length=64)
     password: str = Field(..., max_length=128)
+
+    @field_validator("username")
+    @classmethod
+    def _check_username(cls, v: str) -> str:
+        return _validate_username(v)
 
     @field_validator("password")
     @classmethod
@@ -46,14 +61,27 @@ class BootstrapRequest(BaseModel):
 
 
 class RegisterRequest(BaseModel):
-    username: str = Field(..., min_length=3, max_length=32, pattern=r"^[a-zA-Z0-9_-]+$")
+    username: str = Field(..., max_length=64)
     password: str = Field(..., max_length=128)
-    invite_code: str = Field(..., min_length=4, max_length=32)
+    invite_code: str = Field(..., max_length=64)
+
+    @field_validator("username")
+    @classmethod
+    def _check_username(cls, v: str) -> str:
+        return _validate_username(v)
 
     @field_validator("password")
     @classmethod
     def _check_password(cls, v: str) -> str:
         return validate_password_strength(v)
+
+    @field_validator("invite_code")
+    @classmethod
+    def _check_invite_code(cls, v: str) -> str:
+        cleaned = v.strip()
+        if len(cleaned) < 4 or len(cleaned) > 32:
+            raise ValueError("관리자에게 받은 초대코드를 정확히 입력해 주세요.")
+        return cleaned
 
 
 class LoginRequest(BaseModel):

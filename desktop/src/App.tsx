@@ -1637,7 +1637,7 @@ export const App: React.FC = () => {
                             vpnState.connecting
                               ? vpnState.statusMessage || '터널 협상 중'
                               : vpnState.connected
-                              ? 'WireGuard P2P 암호화 활성'
+                              ? vpnState.statusMessage || 'WireGuard P2P 암호화 활성'
                               : providerState.active
                               ? '현재 내 IP 공유 중 (공유 종료 후 연결 가능)'
                               : '연결 대기 중'

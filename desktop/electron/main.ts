@@ -593,7 +593,7 @@ const WIN_WARP_CLI = path.join(
 );
 let tunnelOpInFlight = false;
 
-function normalizeWireGuardConfig(configText: string): string {
+function normalizeWireGuardConfig(configText: string, allowLocalRelayBypass = false): string {
   const lines = configText.replace(/\r\n/g, '\n').split('\n');
   const hasMtu = lines.some((l) => /^\s*MTU\s*=/i.test(l));
   const out: string[] = [];
@@ -623,6 +623,18 @@ function normalizeWireGuardConfig(configText: string): string {
     }
     if (/^\s*PersistentKeepalive\s*=/i.test(line)) {
       out.push('PersistentKeepalive = 20');
+      continue;
+    }
+    // On Windows, WireGuard's `0.0.0.0/0` triggers WFP BlockUntunneledTraffic kill-switch,
+    // which blocks the local Electron process from reaching the HTTPS/WSS relay host over
+    // /32 bypass routes. Splitting into 0.0.0.0/1 + 128.0.0.0/1 still tunnels 100% of IPv4
+    // internet traffic while allowing /32 relay bypass routes and 127.0.0.1 loopback.
+    if (
+      allowLocalRelayBypass &&
+      process.platform === 'win32' &&
+      /^\s*AllowedIPs\s*=.*0\.0\.0\.0\/0/i.test(line)
+    ) {
+      out.push('AllowedIPs = 0.0.0.0/1, 128.0.0.0/1');
       continue;
     }
     out.push(line);
@@ -1385,10 +1397,10 @@ async function startWireGuardTunnel(
   const tunnelDir = path.join(app.getPath('userData'), 'tunnels');
   fs.mkdirSync(tunnelDir, { recursive: true });
 
-  const normalizedConfig = normalizeWireGuardConfig(configText);
   const canRelayFallback = Boolean(
     relayOpts?.isP2P && relayOpts.nodeId && relayOpts.apiUrl && relayOpts.token
   );
+  const normalizedConfig = normalizeWireGuardConfig(configText, canRelayFallback);
   const peerPublicKey = canRelayFallback ? extractPeerPublicKey(normalizedConfig) : null;
   // Capture physical default gateway & relay host IPs BEFORE WireGuard installs 0.0.0.0/0
   const bypassInfo =

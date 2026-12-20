@@ -20,7 +20,6 @@ export function normalizeServerUrl(raw: string): string {
   let s = raw.trim().replace(/\/+$/, '');
   if (!s) return 'http://10.77.0.1:8100';
   if (!/^https?:\/\//i.test(s)) {
-    // trycloudflare or domain defaults to https, private IP defaults to http
     const isPrivateIp = /^(10\.|192\.168\.|127\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(s);
     s = `${isPrivateIp ? 'http' : 'https'}://${s}`;
   }
@@ -89,7 +88,6 @@ async function requestJson<T>(
   let res: Response | null = null;
   let primaryErr: unknown = null;
 
-  // Fast-path: when WireGuard tunnel or LAN gateway (10.77.0.1:8000) is known active, hit it directly (~8ms)
   if (normalizedBase !== INTERNAL_GW_URL && Date.now() < preferInternalUntil) {
     try {
       res = await fetchOnce(`${INTERNAL_GW_URL}${path}`, options, headers, 1600);
@@ -112,7 +110,6 @@ async function requestJson<T>(
     }
   }
 
-  // Automatic internal WireGuard gateway failover (10.77.0.1:8000) when external tunnel URL is down!
   if (!res && normalizedBase !== INTERNAL_GW_URL) {
     try {
       res = await fetchOnce(`${INTERNAL_GW_URL}${path}`, options, headers, 1400);
@@ -169,7 +166,6 @@ async function requestJson<T>(
         }
       }
     } catch {
-      // ignore
     }
     throw new ApiError(detail, res.status);
   }
@@ -189,7 +185,6 @@ export const apiClient = {
         7500
       );
     } catch (firstErr) {
-      // One automatic retry on transient network/DNS wakeup blip
       if (firstErr instanceof ApiError && firstErr.status === 0) {
         await new Promise((r) => setTimeout(r, 700));
         data = await requestJson<{ status: string; bootstrap_required: boolean }>(
@@ -272,7 +267,6 @@ export const apiClient = {
     try {
       return await requestJson<MyDeviceItem[]>(baseUrl, '/api/v1/my-devices', {}, token, 6000);
     } catch (err) {
-      // Graceful fallback for older Raspberry Pi backend before pull
       if (err instanceof ApiError && err.status === 404) {
         const me = await requestJson<{ user: UserProfile; devices?: MyDeviceItem[] }>(
           baseUrl,

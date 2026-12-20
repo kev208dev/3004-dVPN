@@ -1,9 +1,3 @@
-"""Provider-side outbound firewall guard to block SMTP spam and BitTorrent/DHT abuse.
-
-Applies egress protection when Provider (Exit Node) mode starts and cleanly rolls back
-all rules when Provider mode stops across Linux (iptables), macOS (vpn3004-helper/pfctl),
-and Windows (netsh advfirewall).
-"""
 from __future__ import annotations
 
 import platform
@@ -20,21 +14,16 @@ MAC_PF_ANCHOR = "vpn3004_provider"
 MAC_HELPER_PATH = Path("/usr/local/libexec/vpn3004-helper")
 WIN_RULE_PREFIX = "VPN3004-Provider-Guard"
 
-
 def build_linux_enable_commands(interface: str = "wg0") -> list[list[str]]:
-    """Return idempotent iptables commands to isolate and block abuse traffic from `interface`."""
     p_lo, p_hi = BITTORRENT_PORT_RANGE
     smtp_csv = ",".join(str(p) for p in SMTP_BLOCK_PORTS)
     cmds: list[list[str]] = [
         ["iptables", "-N", LINUX_CHAIN],
         ["iptables", "-F", LINUX_CHAIN],
-        # Block outbound SMTP spam ports (TCP 25, 465, 587)
         ["iptables", "-A", LINUX_CHAIN, "-p", "tcp", "-m", "multiport", "--dports", smtp_csv, "-j", "DROP"],
-        # Block BitTorrent default port range (TCP & UDP 6881-6999)
         ["iptables", "-A", LINUX_CHAIN, "-p", "tcp", "--dport", f"{p_lo}:{p_hi}", "-j", "DROP"],
         ["iptables", "-A", LINUX_CHAIN, "-p", "udp", "--dport", f"{p_lo}:{p_hi}", "-j", "DROP"],
     ]
-    # Block BitTorrent handshake & DHT payload signatures via iptables string match
     for sig in BITTORRENT_SIGNATURES:
         cmds.append(["iptables", "-A", LINUX_CHAIN, "-p", "tcp", "-m", "string", "--algo", "bm", "--string", sig, "-j", "DROP"])
         cmds.append(["iptables", "-A", LINUX_CHAIN, "-p", "udp", "-m", "string", "--algo", "bm", "--string", sig, "-j", "DROP"])
@@ -43,18 +32,14 @@ def build_linux_enable_commands(interface: str = "wg0") -> list[list[str]]:
     cmds.append(["iptables", "-I", "FORWARD", "1", "-i", interface, "-j", LINUX_CHAIN])
     return cmds
 
-
 def build_linux_disable_commands(interface: str = "wg0") -> list[list[str]]:
-    """Return iptables commands to cleanly unhook, flush, and delete VPN3004_PROVIDER_GUARD."""
     return [
         ["iptables", "-D", "FORWARD", "-i", interface, "-j", LINUX_CHAIN],
         ["iptables", "-F", LINUX_CHAIN],
         ["iptables", "-X", LINUX_CHAIN],
     ]
 
-
 def render_macos_pf_rules() -> str:
-    """Render macOS pf anchor rules blocking SMTP spam and BitTorrent port ranges."""
     p_lo, p_hi = BITTORRENT_PORT_RANGE
     smtp_set = ", ".join(str(p) for p in SMTP_BLOCK_PORTS)
     return (
@@ -64,7 +49,6 @@ def render_macos_pf_rules() -> str:
         f"block drop out quick proto udp from any to any port {p_lo}:{p_hi}\n"
     )
 
-
 def build_macos_enable_commands(use_helper: bool = True) -> list[list[str]]:
     if use_helper:
         return [["/usr/bin/sudo", "-n", str(MAC_HELPER_PATH), "provider-guard-on"]]
@@ -73,12 +57,10 @@ def build_macos_enable_commands(use_helper: bool = True) -> list[list[str]]:
         ["/sbin/pfctl", "-e"],
     ]
 
-
 def build_macos_disable_commands(use_helper: bool = True) -> list[list[str]]:
     if use_helper:
         return [["/usr/bin/sudo", "-n", str(MAC_HELPER_PATH), "provider-guard-off"]]
     return [["/sbin/pfctl", "-a", MAC_PF_ANCHOR, "-F", "all"]]
-
 
 def build_windows_enable_commands() -> list[list[str]]:
     p_lo, p_hi = BITTORRENT_PORT_RANGE
@@ -101,7 +83,6 @@ def build_windows_enable_commands() -> list[list[str]]:
         ],
     ]
 
-
 def build_windows_disable_commands() -> list[list[str]]:
     return [
         ["netsh", "advfirewall", "firewall", "delete", "rule", f"name={WIN_RULE_PREFIX}-SMTP"],
@@ -109,14 +90,11 @@ def build_windows_disable_commands() -> list[list[str]]:
         ["netsh", "advfirewall", "firewall", "delete", "rule", f"name={WIN_RULE_PREFIX}-BT-UDP"],
     ]
 
-
 def _default_run(cmd: list[str]) -> int:
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=6.0, check=False)
     return int(proc.returncode)
 
-
 class ProviderFirewallGuard:
-    """Applies and tears down OS-appropriate outbound abuse protection for Provider mode."""
 
     def __init__(
         self,

@@ -1,4 +1,3 @@
-"""Zero-C-dependency PBKDF2 password hashing, HS256 JWT, and rate-limiting utilities."""
 from __future__ import annotations
 
 import base64
@@ -15,13 +14,12 @@ from pathlib import Path
 from typing import Any
 
 PBKDF2_ITERATIONS = 310_000
-TOKEN_TTL_SECONDS = 60 * 60 * 24 * 30  # 30 days for persistent desktop/mobile auto-connect
+TOKEN_TTL_SECONDS = 60 * 60 * 24 * 30
 PASSWORD_MIN_LENGTH = 10
 PASSWORD_POLICY_MESSAGE = "비밀번호는 10자 이상이며 영문과 숫자를 모두 포함해야 합니다."
 
 _HAS_LETTER_RE = re.compile(r"[A-Za-z]")
 _HAS_DIGIT_RE = re.compile(r"\d")
-
 
 def validate_password_strength(password: str) -> str:
     if (
@@ -32,9 +30,7 @@ def validate_password_strength(password: str) -> str:
         raise ValueError(PASSWORD_POLICY_MESSAGE)
     return password
 
-
 class InMemoryRateLimiter:
-    """Thread-safe sliding-window rate limiter for auth endpoints."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -71,7 +67,6 @@ class InMemoryRateLimiter:
         with self._lock:
             self._events.pop(key, None)
 
-
 def get_or_create_secret(data_dir: Path) -> bytes:
     env_secret = os.environ.get("VPN3004_JWT_SECRET")
     if env_secret:
@@ -87,7 +82,6 @@ def get_or_create_secret(data_dir: Path) -> bytes:
     os.chmod(secret_file, 0o600)
     return raw.encode("utf-8")
 
-
 def hash_password(password: str) -> str:
     salt = secrets.token_hex(16)
     dk = hashlib.pbkdf2_hmac(
@@ -97,7 +91,6 @@ def hash_password(password: str) -> str:
         PBKDF2_ITERATIONS,
     )
     return f"pbkdf2_sha256${PBKDF2_ITERATIONS}${salt}${dk.hex()}"
-
 
 def verify_password(password: str, stored_hash: str) -> bool:
     try:
@@ -114,15 +107,12 @@ def verify_password(password: str, stored_hash: str) -> bool:
     except Exception:
         return False
 
-
 def _b64url_encode(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
-
 
 def _b64url_decode(data: str) -> bytes:
     pad = "=" * (-len(data) % 4)
     return base64.urlsafe_b64decode(data + pad)
-
 
 def create_jwt(payload: dict[str, Any], secret: bytes, ttl: int = TOKEN_TTL_SECONDS) -> str:
     header = {"alg": "HS256", "typ": "JWT"}
@@ -133,7 +123,6 @@ def create_jwt(payload: dict[str, Any], secret: bytes, ttl: int = TOKEN_TTL_SECO
     signing_input = f"{h_b64}.{p_b64}".encode("ascii")
     sig = hmac.new(secret, signing_input, hashlib.sha256).digest()
     return f"{h_b64}.{p_b64}.{_b64url_encode(sig)}"
-
 
 def decode_jwt(token: str, secret: bytes) -> dict[str, Any]:
     parts = token.split(".")
@@ -162,7 +151,6 @@ def decode_jwt(token: str, secret: bytes) -> dict[str, Any]:
     if not isinstance(payload, dict) or int(payload.get("exp", 0)) < int(time.time()):
         raise ValueError("만료된 로그인 세션입니다. 다시 로그인해 주세요.")
     return payload
-
 
 def generate_invite_code() -> str:
     alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"

@@ -1,4 +1,3 @@
-"""FastAPI Central Control Plane & Node Agent for 삼천포(3004) VPN."""
 from __future__ import annotations
 
 import hmac
@@ -50,7 +49,6 @@ from .schemas import (
 from .relay import RelayHub
 from .wireguard_driver import LocalWireGuardDriver, RemoteNodeAgentClient
 
-
 def _default_data_dir() -> Path:
     env_dir = os.environ.get("VPN3004_DATA_DIR")
     if env_dir:
@@ -59,7 +57,6 @@ def _default_data_dir() -> Path:
     if getattr(os, "geteuid", lambda: -1)() == 0 or os.access("/opt", os.W_OK):
         return sys_dir
     return Path(__file__).resolve().parent.parent / "data"
-
 
 def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -> FastAPI:
     resolved_dir = Path(data_dir) if data_dir is not None else _default_data_dir()
@@ -157,7 +154,6 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
         loss = float(row["packet_loss_pct"] or 0.0) if "packet_loss_pct" in row.keys() else 0.0
         ago_sec = int(max(0.0, now_ts - float(last_hb))) if last_hb is not None else None
 
-        # Static local/admin WireGuard nodes without dynamic heartbeats stay healthy by default
         is_p2p = node_type in ("p2p_provider", "mysterium_p2p")
         if not is_p2p and last_hb is None:
             return True, None, None
@@ -520,8 +516,6 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
             )
         return result
 
-    # ---------------- Hybrid dVPN Billing & Node Heartbeat Endpoints ---------------- #
-
     @app.get("/api/v1/points/me", response_model=PointsSummaryResponse)
     def get_my_points(user: dict[str, Any] = Depends(get_current_user)) -> PointsSummaryResponse:
         uid = int(user["id"])
@@ -613,7 +607,6 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
             consumer_pts = round(float(cons_row["points"]), 4)
             provider_pts = round(float(prov_row["points"]), 4)
 
-            # Anti-abuse: Self-dealing prevention (same user_id on both ends -> 0 point delta)
             if consumer_id == provider_id:
                 c.execute(
                     """
@@ -634,7 +627,6 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
                     self_dealing_blocked=True,
                 )
 
-            # Force disconnect if consumer has insufficient points
             if consumer_pts <= 0.0 or (points_cost > 0.0 and consumer_pts < points_cost):
                 partial = round(max(0.0, consumer_pts), 4)
                 if partial > 0.0:
@@ -660,7 +652,6 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
                     self_dealing_blocked=False,
                 )
 
-            # Atomic point transfer
             if points_cost > 0.0:
                 c.execute("UPDATE users SET points = ROUND(points - ?, 4) WHERE id = ?", (points_cost, consumer_id))
                 c.execute("UPDATE users SET points = ROUND(points + ?, 4) WHERE id = ?", (points_cost, provider_id))
@@ -842,7 +833,6 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
         ]
         return wg_driver.reconcile_authoritative_peers(managed)
 
-    # Purge any legacy raw unmanaged peers on startup so 3004-VPN exclusively manages wg0
     _reconcile_local_node()
 
     def _allocate_ip_for_node(c: Any, node_row: Any) -> str:
@@ -891,7 +881,6 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
             label = f"{user['username']}:{req.device_name}"
             is_p2p_node = node["node_type"] in ("p2p_provider", "mysterium_p2p")
             if node["is_local"]:
-                # IMPORTANT: Never remove old_pub synchronously before the HTTP response is flushed over wg0!
                 wg_driver.upsert_peer(
                     pub_key,
                     assigned_ip,
@@ -1001,8 +990,6 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
             config=config_text,
         )
 
-    # ---------------- Admin Endpoints ---------------- #
-
     _TUNNEL_URL_RE = re.compile(r"https://[a-zA-Z0-9.-]+\.(?:trycloudflare\.com|lhr\.life)")
 
     def _get_onboarding_tunnel_state() -> dict[str, Any]:
@@ -1068,7 +1055,6 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
                 if cur["active"] and cur["url"]:
                     return cur
 
-        # Automatic fallback to OpenSSH localhost.run HTTPS tunnel when trycloudflare hits HTTP 429!
         unit_path.write_text(
             "[Unit]\n"
             "Description=External HTTPS Onboarding Tunnel (localhost.run) for 3004-VPN API\n"
@@ -1272,8 +1258,6 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
             )
         return {"id": req.id, "name": req.name, "region": req.region.upper()}
 
-    # ---------------- Secondary Node Agent Endpoints (for Oracle Cloud) ---------------- #
-
     @app.get("/agent/v1/info", dependencies=[Depends(verify_agent_secret)])
     def agent_info() -> dict[str, Any]:
         return {"server_public_key": wg_driver.get_server_public_key(), "stats": wg_driver.get_live_stats()}
@@ -1292,8 +1276,6 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
     def agent_remove_peer(req: AgentRemovePeerRequest) -> dict[str, str]:
         wg_driver.remove_peer(req.public_key)
         return {"status": "ok"}
-
-    # ---------------- WebSocket UDP Relay Endpoints (Double-NAT / Firewall Traversal) ---------------- #
 
     def _authenticate_ws_user(ws: WebSocket) -> dict[str, Any] | None:
         token = (ws.query_params.get("token") or "").strip()
@@ -1396,6 +1378,5 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
             relay_hub.unregister_consumer(node_id, session_id)
 
     return app
-
 
 app = create_app()

@@ -1,4 +1,3 @@
-"""Pydantic request and response schemas for 3004-VPN API."""
 from __future__ import annotations
 
 import base64
@@ -13,7 +12,6 @@ _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 _USERNAME_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
 _WG_KEY_RE = re.compile(r"^[A-Za-z0-9+/]{43}=$")
 
-
 def _validate_username(value: str) -> str:
     cleaned = value.strip()
     if len(cleaned) < 3 or len(cleaned) > 32:
@@ -22,7 +20,6 @@ def _validate_username(value: str) -> str:
         raise ValueError("아이디는 영문, 숫자, 밑줄(_), 하이픈(-)만 사용할 수 있습니다.")
     return cleaned
 
-
 def _validate_single_line_text(value: str, field_label: str) -> str:
     cleaned = value.strip()
     if not cleaned:
@@ -30,7 +27,6 @@ def _validate_single_line_text(value: str, field_label: str) -> str:
     if _CONTROL_CHAR_RE.search(cleaned):
         raise ValueError(f"{field_label}에 줄바꿈이나 제어 문자를 포함할 수 없습니다.")
     return cleaned
-
 
 def _validate_wg_public_key(value: str) -> str:
     cleaned = value.strip()
@@ -43,7 +39,6 @@ def _validate_wg_public_key(value: str) -> str:
     if len(raw) != 32:
         raise ValueError("유효하지 않은 WireGuard 공개키 길이입니다.")
     return cleaned
-
 
 class BootstrapRequest(BaseModel):
     username: str = Field(..., max_length=64)
@@ -58,7 +53,6 @@ class BootstrapRequest(BaseModel):
     @classmethod
     def _check_password(cls, v: str) -> str:
         return validate_password_strength(v)
-
 
 class RegisterRequest(BaseModel):
     username: str = Field(..., max_length=64)
@@ -83,11 +77,9 @@ class RegisterRequest(BaseModel):
             raise ValueError("관리자에게 받은 초대코드를 정확히 입력해 주세요.")
         return cleaned
 
-
 class LoginRequest(BaseModel):
     username: str = Field(..., min_length=1, max_length=32)
     password: str = Field(..., min_length=1, max_length=128)
-
 
 class ChangePasswordRequest(BaseModel):
     current_password: str = Field(..., min_length=1, max_length=128)
@@ -98,14 +90,11 @@ class ChangePasswordRequest(BaseModel):
     def _check_new_password(cls, v: str) -> str:
         return validate_password_strength(v)
 
-
 class DeleteAccountRequest(BaseModel):
     password: str = Field(..., min_length=1, max_length=128)
 
-
 class UpdateUserRoleRequest(BaseModel):
     role: Literal["admin", "member"]
-
 
 class UserOut(BaseModel):
     id: int
@@ -115,11 +104,9 @@ class UserOut(BaseModel):
     points: float = 1000.0
     created_at: str
 
-
 class AuthResponse(BaseModel):
     access_token: str
     user: UserOut
-
 
 class NodeOut(BaseModel):
     id: str
@@ -143,7 +130,6 @@ class NodeOut(BaseModel):
     last_heartbeat_ago_sec: int | None = None
     healthy: bool = True
 
-
 class ConnectRequest(BaseModel):
     node_id: str = Field(..., min_length=1, max_length=64)
     device_uid: str = Field(..., min_length=4, max_length=128)
@@ -164,7 +150,6 @@ class ConnectRequest(BaseModel):
             return None
         return _validate_wg_public_key(v)
 
-
 class ConnectResponse(BaseModel):
     device_id: int
     node_id: str
@@ -180,11 +165,9 @@ class ConnectResponse(BaseModel):
     preshared_key: str | None = None
     config: str
 
-
 class CreateInviteRequest(BaseModel):
     memo: str = Field(default="", max_length=100)
     max_uses: int = Field(default=1, ge=1, le=100)
-
 
 class CreateNodeRequest(BaseModel):
     id: str = Field(..., min_length=2, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
@@ -197,7 +180,6 @@ class CreateNodeRequest(BaseModel):
     dns: str = Field(default="1.1.1.1, 8.8.8.8")
     agent_url: str = Field(..., min_length=8, max_length=255)
     agent_secret: str = Field(..., min_length=8, max_length=255)
-
 
 class AgentSyncPeerRequest(BaseModel):
     public_key: str
@@ -231,7 +213,6 @@ class AgentSyncPeerRequest(BaseModel):
     def _check_device_label(cls, v: str) -> str:
         return _validate_single_line_text(v, "기기 라벨")
 
-
 class AgentRemovePeerRequest(BaseModel):
     public_key: str
 
@@ -239,7 +220,6 @@ class AgentRemovePeerRequest(BaseModel):
     @classmethod
     def _check_public_key(cls, v: str) -> str:
         return _validate_wg_public_key(v)
-
 
 class BillingSettleRequest(BaseModel):
     session_id: str = Field(..., min_length=1, max_length=128)
@@ -251,7 +231,6 @@ class BillingSettleRequest(BaseModel):
     bytes_received_delta: int = Field(default=0, ge=0)
     delta_bytes: int | None = Field(default=None, ge=0)
 
-
 class BillingSettleResponse(BaseModel):
     action: Literal["CONTINUE", "STOP"]
     reason: str
@@ -260,7 +239,6 @@ class BillingSettleResponse(BaseModel):
     consumer_points: float
     provider_points: float
     self_dealing_blocked: bool = False
-
 
 class NodeHeartbeatRequest(BaseModel):
     node_id: str = Field(..., min_length=2, max_length=64, pattern=r"^[a-zA-Z0-9._-]+$")
@@ -286,7 +264,6 @@ class NodeHeartbeatRequest(BaseModel):
             return ""
         return _validate_wg_public_key(cleaned)
 
-
 class DesiredPeerOut(BaseModel):
     device_id: int
     user_id: int
@@ -296,7 +273,6 @@ class DesiredPeerOut(BaseModel):
     preshared_key: str = ""
     assigned_ip: str
 
-
 class NodeHeartbeatResponse(BaseModel):
     node_id: str
     healthy: bool
@@ -305,7 +281,6 @@ class NodeHeartbeatResponse(BaseModel):
     packet_loss_pct: float
     ts: int
     desired_peers: list[DesiredPeerOut] = Field(default_factory=list)
-
 
 class PointLedgerItem(BaseModel):
     id: int
@@ -318,7 +293,6 @@ class PointLedgerItem(BaseModel):
     reason: str
     is_self_dealing: bool
     created_at: str
-
 
 class PointsSummaryResponse(BaseModel):
     user_id: int

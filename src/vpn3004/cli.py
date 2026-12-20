@@ -1,4 +1,3 @@
-"""CLI entrypoint (`3004-vpn`) for 삼천포(3004) VPN nodes."""
 from __future__ import annotations
 
 import argparse
@@ -10,7 +9,6 @@ import sys
 
 from .node_manager import VPNNodeManager
 
-
 def _fmt_bytes(num: int) -> str:
     val = float(num)
     for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
@@ -19,14 +17,13 @@ def _fmt_bytes(num: int) -> str:
         val /= 1024
     return f"{val:.1f}PiB"
 
-
 def main() -> None:
     if os.geteuid() != 0:
         sys.exit("오류: root 권한(sudo)으로 실행해 주세요. 예: sudo 3004-vpn list")
 
     parser = argparse.ArgumentParser(
         prog="3004-vpn",
-        description="삼천포(3004) VPN — Multi-Node WireGuard Manager",
+        description="3004 VPN 노드 관리 도구",
     )
     parser.add_argument("--json", action="store_true", help="웹 API 연동용 JSON 포맷으로 출력")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -108,7 +105,6 @@ def main() -> None:
         else:
             print(f"오류: {exc}", file=sys.stderr)
         sys.exit(1)
-
 
 if __name__ == "__main__":
     main()

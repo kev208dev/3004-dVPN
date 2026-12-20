@@ -1,8 +1,3 @@
-"""3004 dVPN — Lightweight Mysterium-compatible Private Discovery Server (v3/v4).
-
-Runs with pure Python stdlib (~20 MB RAM, ideal for Raspberry Pi 3/4) so `myst` 1.43+
-nodes stay isolated from Mysterium mainnet and enforce zero crypto pricing (`price=0`).
-"""
 
 from __future__ import annotations
 
@@ -13,7 +8,6 @@ import threading
 import time
 import urllib.parse
 from typing import Any
-
 
 ZERO_PRICE_RESPONSE: dict[str, Any] = {
     "defaults": {
@@ -31,9 +25,7 @@ ZERO_PRICE_RESPONSE: dict[str, Any] = {
     "previous_valid_until": "2099-12-31T23:59:59Z",
 }
 
-
 class ProposalRegistry:
-    """Thread-safe in-memory proposal store with TTL expiration and zero-price enforcement."""
 
     def __init__(self, ttl_seconds: float = 180.0, clock: Any = time.monotonic) -> None:
         self._ttl = max(10.0, float(ttl_seconds))
@@ -80,7 +72,6 @@ class ProposalRegistry:
         if not isinstance(proposal.get("contacts"), list):
             proposal["contacts"] = []
 
-        # Enforce zero crypto pricing so Mysterium blockchain settlement is bypassed
         proposal["price"] = {
             "currency": "MYST",
             "per_hour": 0,
@@ -109,7 +100,6 @@ class ProposalRegistry:
         with self._lock:
             existing = self._entries.get(key)
             if existing is None:
-                # Auto-register on ping if node reconnected after discovery restart
                 normalized = self._normalize_proposal(raw)
                 self._entries[key] = (self._clock(), normalized)
                 return True
@@ -161,7 +151,6 @@ class ProposalRegistry:
             for key in expired:
                 self._entries.pop(key, None)
         return out
-
 
 def make_handler(registry: ProposalRegistry) -> type[http.server.BaseHTTPRequestHandler]:
     class DiscoveryHandler(http.server.BaseHTTPRequestHandler):
@@ -272,7 +261,6 @@ def make_handler(registry: ProposalRegistry) -> type[http.server.BaseHTTPRequest
 
     return DiscoveryHandler
 
-
 def create_server(
     host: str = "0.0.0.0",
     port: int = 8050,
@@ -281,7 +269,6 @@ def create_server(
     registry = ProposalRegistry(ttl_seconds=ttl_seconds)
     server = http.server.ThreadingHTTPServer((host, port), make_handler(registry))
     return server, registry
-
 
 def main() -> None:
     host = os.environ.get("DVPN_DISCOVERY_HOST", "0.0.0.0")
@@ -295,7 +282,6 @@ def main() -> None:
         pass
     finally:
         server.server_close()
-
 
 if __name__ == "__main__":
     main()

@@ -1,11 +1,3 @@
-/**
- * WebSocket-over-HTTPS UDP Relay bridges for 3004 dVPN.
- *
- * Allows Provider and Consumer nodes behind Double-NAT, CGNAT, or strict UDP-blocking
- * firewalls to establish end-to-end encrypted WireGuard tunnels through the central
- * FastAPI control plane (including Cloudflare Quick/Named HTTPS tunnels) with zero
- * router port-forwarding.
- */
 import { execFile } from 'node:child_process';
 import dgram from 'node:dgram';
 import dns from 'node:dns';
@@ -119,7 +111,6 @@ async function addHostBypassRoutes(info: RelayBypassInfo | null): Promise<string
       }
       added.push(ip);
     } catch {
-      // ignore individual route failure
     }
   }
   return added;
@@ -136,16 +127,10 @@ async function removeHostBypassRoutes(ips: string[]): Promise<void> {
         await execFileAsync('ip', ['route', 'del', `${ip}/32`], { timeout: 3000 });
       }
     } catch {
-      // ignore
     }
   }
 }
 
-/**
- * Runs on the Provider side: keeps a persistent WebSocket to the central server and
- * demultiplexes incoming [4B sessionId][WG payload] frames to per-session local UDP
- * sockets aimed at 127.0.0.1:<localWgPort>.
- */
 export class ProviderRelayBridge {
   private ws: WebSocket | null = null;
   private stopped = false;
@@ -199,7 +184,6 @@ export class ProviderRelayBridge {
             try {
               this.ws.send('ping');
             } catch {
-              // ignore
             }
           }
         }, KEEPALIVE_INTERVAL_MS);
@@ -226,7 +210,6 @@ export class ProviderRelayBridge {
       });
 
       ws.on('error', () => {
-        // close event handles reconnect
       });
     } catch {
       this.setConnected(false);
@@ -260,7 +243,6 @@ export class ProviderRelayBridge {
           try {
             this.ws.send(frame);
           } catch {
-            // ignore transient send error
           }
         }
       });
@@ -268,7 +250,6 @@ export class ProviderRelayBridge {
         try {
           sock.close();
         } catch {
-          // ignore
         }
         this.sessions.delete(sessionId);
       });
@@ -296,7 +277,6 @@ export class ProviderRelayBridge {
         try {
           entry.sock.close();
         } catch {
-          // ignore
         }
         this.sessions.delete(sid);
       }
@@ -322,7 +302,6 @@ export class ProviderRelayBridge {
       try {
         this.ws.close(1000, 'Provider stopped');
       } catch {
-        // ignore
       }
       this.ws = null;
     }
@@ -330,20 +309,12 @@ export class ProviderRelayBridge {
       try {
         entry.sock.close();
       } catch {
-        // ignore
       }
     }
     this.sessions.clear();
   }
 }
 
-/**
- * Runs on the Consumer side when direct P2P UDP fails:
- * 1) Installs /32 host bypass routes for the control-plane relay host so WebSocket
- *    traffic never loops back into the WireGuard 0.0.0.0/0 tunnel.
- * 2) Binds a local UDP socket (127.0.0.1:<localPort>) and bridges raw WireGuard
- *    datagrams over WSS to /api/v1/relay/consumer/<nodeId>.
- */
 export class ConsumerRelayBridge {
   private sock: dgram.Socket | null = null;
   private ws: WebSocket | null = null;
@@ -369,7 +340,6 @@ export class ConsumerRelayBridge {
     this.stopped = false;
     this.addedRoutes = await addHostBypassRoutes(this.bypassInfo);
 
-    // 1. Bind local UDP listener on 127.0.0.1
     await new Promise<void>((resolve, reject) => {
       const sock = dgram.createSocket('udp4');
       this.sock = sock;
@@ -380,7 +350,6 @@ export class ConsumerRelayBridge {
           try {
             this.ws.send(msg);
           } catch {
-            // ignore
           }
         }
       });
@@ -393,7 +362,6 @@ export class ConsumerRelayBridge {
       });
     });
 
-    // 2. Connect initial WebSocket and wait up to 5s for open
     await this.connectWs(true);
     return this.localPort;
   }
@@ -453,7 +421,6 @@ export class ConsumerRelayBridge {
               try {
                 this.ws.send('ping');
               } catch {
-                // ignore
               }
             }
           }, KEEPALIVE_INTERVAL_MS);
@@ -513,7 +480,6 @@ export class ConsumerRelayBridge {
       try {
         this.ws.close(1000, 'Consumer disconnected');
       } catch {
-        // ignore
       }
       this.ws = null;
     }
@@ -521,7 +487,6 @@ export class ConsumerRelayBridge {
       try {
         this.sock.close();
       } catch {
-        // ignore
       }
       this.sock = null;
     }

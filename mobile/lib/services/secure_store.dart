@@ -4,7 +4,6 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Encrypted OS keychain/keystore storage for auth tokens and local WireGuard X25519 keys.
 class SecureStore {
   static const _kAuthToken = 'vpn3004_auth_token';
   static const _kWgPrivKey = 'vpn3004_wg_private_key';
@@ -15,8 +14,6 @@ class SecureStore {
     iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock_this_device),
   );
 
-  /// Reads the auth token from secure storage, transparently migrating any legacy
-  /// plaintext token from SharedPreferences on first run.
   static Future<String?> readAuthToken(SharedPreferences prefs) async {
     String? token;
     try {
@@ -46,7 +43,6 @@ class SecureStore {
         await prefs.remove('auth_token');
       }
     } catch (_) {
-      // Fallback only if platform keystore is unavailable
       await prefs.setString('auth_token', token);
     }
   }
@@ -60,7 +56,6 @@ class SecureStore {
     }
   }
 
-  /// Removes all locally stored credentials and WireGuard keys (used on account deletion).
   static Future<void> clearAll(SharedPreferences prefs) async {
     await deleteAuthToken(prefs);
     try {
@@ -69,8 +64,6 @@ class SecureStore {
     } catch (_) {}
   }
 
-  /// Returns a persistent on-device WireGuard X25519 keypair (base64-encoded 32-byte keys)
-  /// so private keys never leave the device.
   static Future<({String privateKey, String publicKey})> getOrCreateWireGuardKeypair() async {
     try {
       final existingPriv = await _storage.read(key: _kWgPrivKey);

@@ -1,4 +1,3 @@
-"""10-second Provider background worker for point settlement and node health heartbeats."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -15,7 +14,6 @@ from typing import Any, Callable
 from .firewall_guard import ProviderFirewallGuard
 from .myst_client import MystSidecarClient
 
-
 @dataclass
 class ProviderWorkerConfig:
     api_url: str
@@ -29,9 +27,7 @@ class ProviderWorkerConfig:
     interval_sec: float = 10.0
     ping_target: str = "1.1.1.1"
 
-
 def default_quality_probe(target: str = "1.1.1.1") -> dict[str, float]:
-    """Measure RTT (ms), packet loss (%), and estimated bandwidth via ICMP ping."""
     sys_name = platform.system().lower()
     cmd = ["ping", "-n", "3", "-w", "1200", target] if sys_name == "windows" else ["ping", "-c", "3", "-W", "1", target]
     rtt_ms = 50.0
@@ -59,9 +55,7 @@ def default_quality_probe(target: str = "1.1.1.1") -> dict[str, float]:
         "bandwidth_down_mbps": 0.0,
     }
 
-
 class ProviderWorker:
-    """Runs every 10s on Provider nodes to settle session deltas and report node quality."""
 
     def __init__(
         self,
@@ -100,7 +94,6 @@ class ProviderWorker:
 
     @staticmethod
     def _default_consumer_resolver(session: dict[str, Any]) -> dict[str, Any]:
-        """Extract consumer_user_id or consumer_username from Tequilapi session metadata."""
         out: dict[str, Any] = {}
         if session.get("consumer_user_id") is not None:
             out["consumer_user_id"] = int(session["consumer_user_id"])
@@ -111,7 +104,6 @@ class ProviderWorker:
         return out
 
     def settle_once(self) -> list[dict[str, Any]]:
-        """Poll Tequilapi /sessions, compute per-session byte deltas, settle, and enforce STOP."""
         sessions = self.myst.get_active_sessions()
         seen_ids: set[str] = set()
         results: list[dict[str, Any]] = []
@@ -148,7 +140,6 @@ class ProviderWorker:
                 self.myst.kill_session(sess_id)
                 self._last_counters.pop(sess_id, None)
 
-        # Prune counters for sessions that have ended
         for stale_id in list(self._last_counters.keys()):
             if stale_id not in seen_ids:
                 self._last_counters.pop(stale_id, None)
@@ -156,7 +147,6 @@ class ProviderWorker:
         return results
 
     def send_heartbeat_once(self, active_sessions: int = 0) -> dict[str, Any]:
-        """Measure local network quality and report heartbeat to FastAPI control plane."""
         metrics = self._quality_probe(self.config.ping_target)
         payload = {
             "node_id": self.config.node_id,

@@ -577,7 +577,6 @@ class _AuthScreenState extends State<AuthScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      // 3-step pill header matching desktop Stepper
                       Container(
                         padding: const EdgeInsets.all(4),
                         decoration: BoxDecoration(
@@ -1144,7 +1143,6 @@ class _MainWorkspaceState extends State<MainWorkspace> {
       final summary = await widget.api.getPointsSummary(limit: 25);
       if (mounted) setState(() => _pointsSummary = summary);
     } catch (_) {
-      // Older backend without /points/me stays graceful
     }
   }
 
@@ -1301,7 +1299,6 @@ class _MainWorkspaceState extends State<MainWorkspace> {
     if (!mounted) return;
     _tickSeq += 1;
 
-    // Continuous periodic ping measurement every 5 seconds
     if (_tickSeq % 5 == 0 && !_pingBusy && !_isBusy && _nodes.isNotEmpty) {
       _pingBusy = true;
       unawaited(() async {
@@ -1446,7 +1443,6 @@ class _MainWorkspaceState extends State<MainWorkspace> {
       body: SafeArea(
         child: Column(
           children: [
-            // Unified Top Navigation Header (matching Desktop v1.4)
             Container(
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
               decoration: const BoxDecoration(
@@ -1594,7 +1590,6 @@ class _MainWorkspaceState extends State<MainWorkspace> {
                     ],
                   ),
                   const SizedBox(height: 11),
-                  // Top Segmented Pill Switcher
                   Container(
                     padding: const EdgeInsets.all(3),
                     decoration: BoxDecoration(
@@ -2523,7 +2518,6 @@ class _ElectricPowerPainter extends CustomPainter {
     const startAngle = -pi / 2 + 0.52;
     const sweepAngle = 2 * pi - 1.04;
 
-    // 1. Wide outer bloom
     final bloomPaint = Paint()
       ..color = glowColor.withValues(alpha: 0.36)
       ..style = PaintingStyle.stroke
@@ -2544,7 +2538,6 @@ class _ElectricPowerPainter extends CustomPainter {
       bloomPaint,
     );
 
-    // 2. Living jittered electric strands around the power arc
     for (var s = 0; s < 3; s++) {
       final strandPath = Path();
       const steps = 42;
@@ -2570,7 +2563,6 @@ class _ElectricPowerPainter extends CustomPainter {
       canvas.drawPath(strandPath, strandPaint);
     }
 
-    // 3. Electric vertical power stem
     final stemPath = Path();
     const stemSteps = 14;
     final yTop = center.dy - radius * 1.12;

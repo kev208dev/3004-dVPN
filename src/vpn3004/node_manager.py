@@ -1,9 +1,3 @@
-"""Core WireGuard node & peer lifecycle manager for 3004-VPN.
-
-Designed to run identically on a home Raspberry Pi node (KR) and cloud nodes
-such as Oracle Cloud Free Tier instances (JP/US/SG), and to be imported
-directly by a FastAPI web control plane.
-"""
 from __future__ import annotations
 
 import datetime as dt
@@ -20,9 +14,7 @@ DEFAULT_BASE_DIR = Path(os.environ.get("VPN3004_HOME", "/opt/3004-vpn"))
 DEFAULT_CONFIG_PATH = DEFAULT_BASE_DIR / "node.json"
 DEFAULT_DB_PATH = DEFAULT_BASE_DIR / "3004vpn.db"
 
-
 class VPNNodeManager:
-    """Manages WireGuard peers and profiles on a single VPN node."""
 
     def __init__(
         self,
@@ -76,7 +68,6 @@ class VPNNodeManager:
         return self._run(["wg", "show", self.node["interface"], "public-key"])
 
     def sync_existing(self) -> int:
-        """Import unmanaged peers already present in wg0.conf without dropping traffic."""
         if not self.wg_conf.exists():
             return 0
 
@@ -133,7 +124,6 @@ class VPNNodeManager:
         raise RuntimeError(f"서브넷({self.node['subnet']})에 사용 가능한 빈 IP가 없습니다.")
 
     def _save_wg_conf(self) -> None:
-        """Atomically update [Peer] blocks while keeping [Interface] untouched."""
         raw = self.wg_conf.read_text(encoding="utf-8")
         interface_header = re.split(r"(?m)^(?:#[^\n]*\n)*\[Peer\]\s*$", raw)[0].rstrip()
         lines = [interface_header, ""]
@@ -160,7 +150,6 @@ class VPNNodeManager:
         tmp.replace(self.wg_conf)
 
     def add_peer(self, name: str, mode: str = "full") -> dict[str, Any]:
-        """Register a new client peer live and return a ready-to-import .conf profile."""
         if not re.fullmatch(r"[a-zA-Z0-9_-]{2,32}", name):
             raise ValueError("기기 이름은 영문, 숫자, 하이픈(-), 밑줄(_) 2~32자로 입력해 주세요.")
         if mode not in ("full", "split"):

@@ -1,4 +1,3 @@
-"""WireGuard node driver supporting both local wg0 execution and remote Oracle Cloud agents."""
 from __future__ import annotations
 
 import base64
@@ -13,9 +12,7 @@ from typing import Any
 
 import httpx
 
-
 class LocalWireGuardDriver:
-    """Controls local WireGuard interface exclusively via 3004-VPN managed peers."""
 
     def __init__(self, interface: str = "wg0", wg_conf_path: Path | None = None) -> None:
         self.interface = interface
@@ -57,7 +54,6 @@ class LocalWireGuardDriver:
         return self._run(["wg", "show", self.interface, "public-key"])
 
     def get_reserved_ips_in_conf(self) -> set[str]:
-        """Return all IPv4 addresses already present in wg0.conf to prevent IP collisions."""
         if not self.wg_conf.exists():
             return set()
         text = self.wg_conf.read_text(encoding="utf-8")
@@ -100,7 +96,6 @@ class LocalWireGuardDriver:
             return
 
         text = self.wg_conf.read_text(encoding="utf-8")
-        # Remove previous block matching either old_public_key, public_key, or same assigned_ip
         keys_to_strip = {k for k in (public_key, old_public_key) if k}
         blocks = re.split(r"(?m)(?=^(?:#[^\n]*\n)*\[Peer\]\s*$)", text)
         kept: list[str] = [blocks[0].rstrip()]
@@ -154,7 +149,6 @@ class LocalWireGuardDriver:
         tmp.replace(self.wg_conf)
 
     def ensure_pmtu_clamping(self) -> None:
-        """Ensure TCP MSS clamping is active on Linux gateway to prevent PMTUD hangs."""
         if self.mock_mode or shutil.which("iptables") is None:
             return
         check_cmd = [
@@ -195,7 +189,6 @@ class LocalWireGuardDriver:
     def reconcile_authoritative_peers(
         self, managed_peers: list[dict[str, str]]
     ) -> dict[str, int]:
-        """Purge all unmanaged/legacy raw peers from wg0.conf and live kernel interface."""
         self.ensure_pmtu_clamping()
         allowed_map = {p["public_key"]: p for p in managed_peers if p.get("public_key")}
         removed_conf = 0
@@ -317,9 +310,7 @@ class LocalWireGuardDriver:
                 }
         return stats
 
-
 class RemoteNodeAgentClient:
-    """Communicates with secondary VPN nodes (e.g. Oracle Cloud Free Tier servers)."""
 
     def __init__(self, agent_url: str, agent_secret: str) -> None:
         self.base_url = agent_url.rstrip("/")

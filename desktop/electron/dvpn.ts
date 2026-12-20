@@ -104,7 +104,6 @@ async function discoverUpnpControl(): Promise<UpnpControlInfo | null> {
       try {
         sock.close();
       } catch {
-        // ignore
       }
       resolve(val);
     };
@@ -231,7 +230,6 @@ async function tryUpnpDeleteUdpMapping(
       signal: AbortSignal.timeout(2000),
     });
   } catch {
-    // best-effort cleanup
   }
 }
 
@@ -245,7 +243,6 @@ async function detectPublicIpv4(apiBase: string): Promise<string | null> {
       }
     }
   } catch {
-    // fallback
   }
   try {
     const res = await fetch('https://checkip.amazonaws.com', { signal: AbortSignal.timeout(3000) });
@@ -254,7 +251,6 @@ async function detectPublicIpv4(apiBase: string): Promise<string | null> {
       if (/^\d+\.\d+\.\d+\.\d+$/.test(txt)) return txt;
     }
   } catch {
-    // fallback
   }
   try {
     const res = await fetch(`${apiBase}/api/v1/my-ip`, { signal: AbortSignal.timeout(3000) });
@@ -265,7 +261,6 @@ async function detectPublicIpv4(apiBase: string): Promise<string | null> {
       }
     }
   } catch {
-    // ignore
   }
   return null;
 }
@@ -341,7 +336,6 @@ export class ElectronDvpnController {
         }
       }
     } catch {
-      // regenerate below
     }
     const kp = generateX25519Keypair();
     fs.mkdirSync(path.dirname(keyFile), { recursive: true });
@@ -406,13 +400,11 @@ export class ElectronDvpnController {
             });
             break;
           } catch {
-            // wait for adapter init
           }
         }
         await new Promise((r) => setTimeout(r, 400));
       }
 
-      // Enable IPv4 forwarding + NAT (tries NetNat first for Win Pro, falls back to built-in ICS for Win Home)
       const psScript = [
         `$ErrorActionPreference = 'Stop'`,
         `$prov = Get-NetIPInterface -InterfaceAlias '${PROVIDER_WIN_TUNNEL}' -AddressFamily IPv4 -ErrorAction SilentlyContinue`,
@@ -701,7 +693,6 @@ export class ElectronDvpnController {
         try {
           fs.unlinkSync(pskTmp);
         } catch {
-          // ignore
         }
       }
     }
@@ -735,7 +726,6 @@ export class ElectronDvpnController {
         }
       }
     } catch {
-      // ignore transient read error
     }
     return result;
   }
@@ -754,7 +744,6 @@ export class ElectronDvpnController {
       const listenPort = payload.listenPort || PROVIDER_DEFAULT_PORT;
       const kp = this.getOrCreateProviderKeys();
 
-      // Determine public UDP endpoint (custom override > auto UPnP + detected public IP)
       let endpoint = (payload.customEndpoint || '').trim();
       let upnpMapped = false;
       this.activeUpnpCtrl = null;
@@ -814,8 +803,6 @@ export class ElectronDvpnController {
         lastError: null,
       });
 
-      // Keep a persistent WebSocket UDP relay open so consumers behind double-NAT or
-      // UDP-blocking firewalls (or when this provider is behind double-NAT) still connect.
       if (this.relayBridge) {
         this.relayBridge.stop();
         this.relayBridge = null;
@@ -893,7 +880,6 @@ export class ElectronDvpnController {
 
     this.tickCount += 1;
 
-    // 1. Measure HTTP RTT to central Raspberry Pi control plane
     const t0 = Date.now();
     let rttMs = 20;
     try {
@@ -903,7 +889,6 @@ export class ElectronDvpnController {
       rttMs = 150;
     }
 
-    // 2. Send heartbeat & pull authoritative desired_peers from central server
     const hbRes = await fetch(`${this.activeApiBase}/api/v1/nodes/heartbeat`, {
       method: 'POST',
       headers: {
@@ -942,7 +927,6 @@ export class ElectronDvpnController {
       }
     }
 
-    // 3. Reconcile WireGuard peers: add/update new consumers, remove revoked/exhausted ones
     for (const [pubKey, peer] of desiredMap.entries()) {
       const prev = this.appliedPeers.get(pubKey);
       if (
@@ -962,7 +946,6 @@ export class ElectronDvpnController {
       }
     }
 
-    // 4. Every ~9 seconds (every 3rd tick), read `wg show transfer` and settle point deltas
     let tickDeltaBytes = 0;
     let tickEarned = 0;
     if (this.tickCount % 3 === 0 && this.appliedPeers.size > 0) {

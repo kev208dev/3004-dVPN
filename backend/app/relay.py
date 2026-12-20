@@ -1,4 +1,3 @@
-"""In-memory WebSocket-to-UDP relay hub for NAT/firewall-traversed WireGuard P2P."""
 from __future__ import annotations
 
 import struct
@@ -9,14 +8,7 @@ from fastapi import WebSocket
 _HEADER_STRUCT = struct.Struct("!I")
 MAX_WG_PACKET_BYTES = 2048
 
-
 class RelayHub:
-    """Routes end-to-end encrypted WireGuard UDP datagrams between consumers and providers.
-
-    WireGuard payloads remain completely encrypted; the hub only multiplexes frames by a
-    4-byte big-endian ``session_id`` prefix on the provider WebSocket so one provider can
-    serve multiple consumers concurrently without modifying WireGuard itself.
-    """
 
     def __init__(self) -> None:
         self._providers: dict[str, WebSocket] = {}

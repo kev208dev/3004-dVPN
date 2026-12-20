@@ -83,7 +83,6 @@ function stopOnboardingRelay(): OnboardingRelayState {
     try {
       relayProc.kill();
     } catch {
-      // ignore
     }
     relayProc = null;
   }
@@ -274,7 +273,6 @@ function encryptSecret(plain: string | null | undefined): string | null | undefi
       return SECRET_PREFIX + safeStorage.encryptString(plain).toString('base64');
     }
   } catch {
-    // Fallback if OS keychain/DPAPI is unavailable
   }
   return plain;
 }
@@ -337,7 +335,6 @@ function loadSettings(): PersistedSettings {
       return merged;
     }
   } catch {
-    // ignore corrupt settings
   }
   const withKeys: PersistedSettings = { ...defaults, ...generateClientX25519Keypair() };
   saveSettings(withKeys);
@@ -362,7 +359,6 @@ function createCircleIcon(connected: boolean): Electron.NativeImage {
   const buf = Buffer.alloc(size * size * 4);
   const cx = (size - 1) / 2;
   const cy = (size - 1) / 2;
-  // BGRA order on Windows/macOS bitmap in Electron
   const color = connected ? [129, 185, 16, 255] : [139, 116, 100, 220]; // [B, G, R, A]
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
@@ -522,8 +518,8 @@ function updateTrayMenu(): void {
   tray.setImage(getTrayIcon(state.connected));
   tray.setToolTip(
     state.connected
-      ? `3004 dVPN — 연결됨 (${state.assignedIp ?? ''})`
-      : '3004 dVPN — 연결 대기 중'
+      ? `3004 dVPN - 연결됨 (${state.assignedIp ?? ''})`
+      : '3004 dVPN - 연결 대기 중'
   );
 
   const updateItem: Electron.MenuItemConstructorOptions[] =
@@ -626,10 +622,6 @@ function normalizeWireGuardConfig(configText: string, allowLocalRelayBypass = fa
       out.push('PersistentKeepalive = 20');
       continue;
     }
-    // On Windows, WireGuard's `0.0.0.0/0` triggers WFP BlockUntunneledTraffic kill-switch,
-    // which blocks the local Electron process from reaching the HTTPS/WSS relay host over
-    // /32 bypass routes. Splitting into 0.0.0.0/1 + 128.0.0.0/1 still tunnels 100% of IPv4
-    // internet traffic while allowing /32 relay bypass routes and 127.0.0.1 loopback.
     if (
       allowLocalRelayBypass &&
       process.platform === 'win32' &&
@@ -673,7 +665,6 @@ async function disconnectConflictingMacWarp(): Promise<boolean> {
       return true;
     }
   } catch {
-    // ignore if WARP daemon is not running
   }
   return false;
 }
@@ -693,7 +684,6 @@ async function detectConflictingVpns(): Promise<{ conflicts: string[]; hasWarp: 
   let hasWarp = false;
 
   if (process.platform === 'darwin') {
-    // 1. Cloudflare WARP CLI
     if (fs.existsSync(MAC_WARP_CLI)) {
       try {
         const { stdout } = await execFileAsync(MAC_WARP_CLI, ['status'], { timeout: 2500 });
@@ -702,11 +692,9 @@ async function detectConflictingVpns(): Promise<{ conflicts: string[]; hasWarp: 
           hasWarp = true;
         }
       } catch {
-        // ignore
       }
     }
 
-    // 2. macOS Network Extension / System VPN profiles (scutil --nc list)
     try {
       const { stdout } = await execFileAsync('/usr/sbin/scutil', ['--nc', 'list'], { timeout: 2500 });
       for (const line of stdout.split('\n')) {
@@ -724,10 +712,8 @@ async function detectConflictingVpns(): Promise<{ conflicts: string[]; hasWarp: 
         }
       }
     } catch {
-      // ignore
     }
 
-    // 3. Active utun interfaces with IPv4 addresses (excluding our own assignedIp)
     try {
       const { stdout } = await execFileAsync('/sbin/ifconfig', [], { timeout: 2500 });
       const blocks = stdout.split(/\n(?=[a-zA-Z0-9]+: flags=)/);
@@ -747,7 +733,6 @@ async function detectConflictingVpns(): Promise<{ conflicts: string[]; hasWarp: 
         }
       }
     } catch {
-      // ignore
     }
   } else if (process.platform === 'win32') {
     if (fs.existsSync(WIN_WARP_CLI)) {
@@ -761,7 +746,6 @@ async function detectConflictingVpns(): Promise<{ conflicts: string[]; hasWarp: 
           hasWarp = true;
         }
       } catch {
-        // ignore
       }
     }
     try {
@@ -781,7 +765,6 @@ async function detectConflictingVpns(): Promise<{ conflicts: string[]; hasWarp: 
         found.add('OpenVPN');
       }
     } catch {
-      // ignore
     }
   }
 
@@ -1188,7 +1171,6 @@ async function resolveLatestWindowsWireGuardMsiUrl(): Promise<string> {
       }
     }
   } catch {
-    // fall back to known stable MSI
   }
   return fallback;
 }
@@ -1262,7 +1244,6 @@ async function ensureWindowsWireGuardInstalled(): Promise<string> {
       try {
         fs.unlinkSync(tempMsiPath);
       } catch {
-        // ignore cleanup error
       }
     }
   }
@@ -1277,7 +1258,6 @@ async function runWindowsWireGuardElevated(args: string[], autoInstall = false):
   try {
     await execFileAsync(wgExe, args, { windowsHide: true });
   } catch {
-    // Fallback UAC elevation only if launched without admin manifest
     const escapedArgs = args.map((a) => `\`"${a.replace(/"/g, '')}\`"`).join(',');
     const psCmd = `Start-Process -FilePath "${wgExe}" -ArgumentList ${escapedArgs} -Verb RunAs -Wait -WindowStyle Hidden`;
     await execFileAsync('powershell.exe', ['-NoProfile', '-Command', psCmd], { windowsHide: true });
@@ -1335,7 +1315,6 @@ async function runP2PRelayFallbackWatch(
   peerPublicKey: string,
   bypassInfo: RelayBypassInfo | null
 ): Promise<void> {
-  // Give direct P2P WireGuard handshake ~4.5 seconds before activating WebSocket relay fallback
   for (let i = 0; i < 9; i++) {
     await new Promise((r) => setTimeout(r, 500));
     if (gen !== relayFallbackGeneration || !state.connected) return;
@@ -1346,7 +1325,7 @@ async function runP2PRelayFallbackWatch(
   }
   if (gen !== relayFallbackGeneration || !state.connected) return;
 
-  state.statusMessage = '직접 P2P 차단 감지 — 안전 릴레이 우회로 자동 전환 중...';
+  state.statusMessage = '직접 P2P 차단 감지 - 안전 릴레이 우회로 자동 전환 중...';
   broadcastState();
 
   const bridge = new ConsumerRelayBridge(relayOpts.apiUrl, relayOpts.token, relayOpts.nodeId, bypassInfo);
@@ -1403,7 +1382,6 @@ async function startWireGuardTunnel(
   );
   const normalizedConfig = normalizeWireGuardConfig(configText, canRelayFallback);
   const peerPublicKey = canRelayFallback ? extractPeerPublicKey(normalizedConfig) : null;
-  // Capture physical default gateway & relay host IPs BEFORE WireGuard installs 0.0.0.0/0
   const bypassInfo =
     canRelayFallback && relayOpts?.apiUrl
       ? await captureRelayBypassInfo(relayOpts.apiUrl).catch(() => null)
@@ -1540,7 +1518,6 @@ async function sampleTransferBytes(): Promise<{ alive: boolean; rx: number; tx: 
       }
       return { alive: stdout.trim().length > 0, rx: 0, tx: 0 };
     } else if (process.platform === 'darwin') {
-      // IMPORTANT: -n prevents reverse DNS PTR lookups on every poll!
       const { stdout } = await execFileAsync('/usr/sbin/netstat', ['-ibn'], { timeout: 2000 });
       let foundIface = false;
       let bestRx = 0;
@@ -1558,7 +1535,6 @@ async function sampleTransferBytes(): Promise<{ alive: boolean; rx: number; tx: 
       return { alive: foundIface, rx: bestRx, tx: bestTx };
     }
   } catch {
-    // ignore transient CLI read error
   }
   return null;
 }
@@ -1781,7 +1757,6 @@ async function adoptExistingTunnelOnBoot(): Promise<void> {
         }
       }
     } catch {
-      // ignore
     }
   }
 }
@@ -1871,7 +1846,6 @@ app.whenReady().then(async () => {
       try {
         await disconnectConflictingMacWarp();
         await ensureMacPrivilegedHelper();
-        // Priority 1: /usr/local/etc/wireguard/wg3004.orig.conf or wg3004.conf (holds the newest registered keypair!)
         try {
           const ipOut = await invokeMacHelper('up-cached');
           prevRx = 0;
@@ -1886,7 +1860,6 @@ app.whenReady().then(async () => {
           broadcastState();
           return { ...state };
         } catch (helperErr) {
-          // Priority 2: fallback to userData tunnels/wg3004.conf if /usr/local/etc/wireguard/wg3004.conf was absent
           const userCache = path.join(tunnelDir, 'wg3004.conf');
           if (fs.existsSync(userCache)) {
             const text = normalizeWireGuardConfig(fs.readFileSync(userCache, 'utf-8'));
@@ -1935,7 +1908,6 @@ app.whenReady().then(async () => {
   });
 
   ipcMain.handle('net:ping', async (_evt, payload: { host: string; apiUrl: string; isLocal: boolean }) => {
-    // 1. When VPN tunnel is active on the home node, ping the direct tunnel gateway (10.77.0.1)
     if (state.connected && payload.isLocal) {
       const tunnelMs = await measureIcmpPingMs('10.77.0.1');
       if (tunnelMs !== null) return tunnelMs;
@@ -1946,28 +1918,23 @@ app.whenReady().then(async () => {
         });
         if (res.ok) return Math.max(1, Math.round(performance.now() - t0));
       } catch {
-        // fall through
       }
     }
 
-    // 2. Direct ICMP ping to actual WireGuard server host (bypasses Cloudflare edge relay latency)
     const directIcmp = await measureIcmpPingMs(payload.host);
     if (directIcmp !== null) return directIcmp;
 
-    // 3. Direct TCP handshake RTT if reachable, otherwise warmed HTTP keep-alive RTT
     const tcpMs = await measureTcpLatencyMs(payload.host, 443);
     if (tcpMs !== null) return tcpMs;
 
     if (payload.isLocal) {
       try {
         const clean = payload.apiUrl.replace(/\/+$/, '');
-        // Warm up TLS connection first so we measure pure round-trip latency, not TLS handshake
         await fetch(`${clean}/api/v1/ping`, { signal: AbortSignal.timeout(2500) });
         const t1 = performance.now();
         const res = await fetch(`${clean}/api/v1/ping`, { signal: AbortSignal.timeout(2500) });
         if (res.ok) return Math.max(1, Math.round(performance.now() - t1));
       } catch {
-        // ignore
       }
     }
     return null;
@@ -1981,7 +1948,6 @@ app.whenReady().then(async () => {
         return j.ip;
       }
     } catch {
-      // fallback 1
     }
     try {
       const res = await fetch('https://checkip.amazonaws.com', { signal: AbortSignal.timeout(3500) });
@@ -1990,7 +1956,6 @@ app.whenReady().then(async () => {
         if (/^\d+\.\d+\.\d+\.\d+$/.test(txt)) return txt;
       }
     } catch {
-      // fallback 2
     }
     try {
       const clean = apiUrl.replace(/\/+$/, '');
@@ -2000,7 +1965,6 @@ app.whenReady().then(async () => {
         return j.ip;
       }
     } catch {
-      // ignore
     }
     return '조회 실패';
   });

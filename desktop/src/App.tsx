@@ -176,7 +176,6 @@ export const App: React.FC = () => {
   const [busyMyDeviceId, setBusyMyDeviceId] = useState<number | null>(null);
   const [busyUserId, setBusyUserId] = useState<number | null>(null);
 
-  // Auth & Onboarding Stepper states
   const [onboardStep, setOnboardStep] = useState(1);
   const [pendingAuth, setPendingAuth] = useState<{
     apiUrl: string;
@@ -201,7 +200,6 @@ export const App: React.FC = () => {
     text: string;
   } | null>(null);
 
-  // Toast feedback
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | null>(null);
   const showToast = useCallback((msg: string) => {
@@ -210,7 +208,6 @@ export const App: React.FC = () => {
     toastTimer.current = window.setTimeout(() => setToast(null), 3200);
   }, []);
 
-  // VPN runtime states
   const [nodes, setNodes] = useState<VpnNode[]>([]);
   const [pings, setPings] = useState<Record<string, number | null>>({});
   const [publicIp, setPublicIp] = useState('—');
@@ -232,7 +229,6 @@ export const App: React.FC = () => {
   const [uptimeSec, setUptimeSec] = useState(0);
   const autoConnectDone = useRef(false);
 
-  // Password & button interaction states
   const [curPw, setCurPw] = useState('');
   const [newPw, setNewPw] = useState('');
   const [savingPw, setSavingPw] = useState(false);
@@ -257,7 +253,6 @@ export const App: React.FC = () => {
   });
   const [togglingRelay, setTogglingRelay] = useState(false);
 
-  // Hybrid dVPN: Points & Provider mode states (Provider defaults to OFF)
   const [pointsSummary, setPointsSummary] = useState<PointsSummary | null>(null);
   const [pointsModalOpen, setPointsModalOpen] = useState(false);
   const [pointsLoading, setPointsLoading] = useState(false);
@@ -315,7 +310,6 @@ export const App: React.FC = () => {
     return bridge.onRelayStateChange((next) => setRelayState(next));
   }, []);
 
-  // Admin states
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [inviteMemo, setInviteMemo] = useState('');
   const [nodeModalOpen, setNodeModalOpen] = useState(false);
@@ -375,7 +369,6 @@ export const App: React.FC = () => {
         setPointsSummary(data);
         setUser((prev) => (prev ? { ...prev, points: data.points } : prev));
       } catch {
-        // Older backend without /points/me stays graceful
       } finally {
         if (!silent) setPointsLoading(false);
       }
@@ -486,7 +479,6 @@ export const App: React.FC = () => {
       setUrlInput(loaded.apiUrl);
 
       if (loaded.token) {
-        // Hydrate immediately from cached profile/JWT and cached nodes so app boots in <100ms even if trycloudflare is down!
         const offlineUser = loaded.cachedUser || decodeOfflineUserFromToken(loaded.token);
         const initialNodes =
           loaded.cachedNodes && loaded.cachedNodes.length > 0
@@ -535,7 +527,6 @@ export const App: React.FC = () => {
       setVpnConflicts(res.conflicts || []);
       setHasWarpConflict(Boolean(res.hasWarp));
     } catch {
-      // ignore
     }
   }, []);
 
@@ -613,7 +604,6 @@ export const App: React.FC = () => {
     return otherP2P || visibleNodes[0] || null;
   }, [visibleNodes, settings.selectedNodeId, user]);
 
-  // Continuous periodic ping measurement (every 5s while visible)
   useEffect(() => {
     if (!user || !window.vpnDesktop || nodes.length === 0) return;
     let inFlight = false;
@@ -631,7 +621,6 @@ export const App: React.FC = () => {
           setPings((prev) => (prev[n.id] === ms ? prev : { ...prev, [n.id]: ms }));
         }
       } catch {
-        // ignore transient ping error
       } finally {
         inFlight = false;
       }
@@ -672,7 +661,6 @@ export const App: React.FC = () => {
     [patchSettings, settings.selectedNodeId, showToast]
   );
 
-  // Auto-refresh P2P node list every 8s on Servers tab or when no node is visible yet
   useEffect(() => {
     if (!user || !settings.token) return;
     const refreshSilently = async () => {
@@ -681,7 +669,6 @@ export const App: React.FC = () => {
         const list = await apiClient.listNodes(settings.apiUrl, settings.token);
         setNodes(list);
       } catch {
-        // ignore transient poll error
       }
     };
     const timer = window.setInterval(() => {
@@ -754,11 +741,9 @@ export const App: React.FC = () => {
             },
           });
         } catch (apiErr) {
-          // Propagate explicit HTTP auth/device/points rejections (401/402/403/400/404)
           if (apiErr instanceof ApiError && apiErr.status > 0) {
             throw apiErr;
           }
-          // External trycloudflare URL is down: seamlessly fall back to saved WireGuard tunnel!
           const savedSession = settings.cachedSessions?.[target.id];
           if (savedSession) {
             issued = savedSession;
@@ -793,7 +778,6 @@ export const App: React.FC = () => {
         }
 
         if (!isP2PNode) {
-          // Legacy local WireGuard gateway only
           hintPreferInternalGateway();
         }
         void checkConflicts();
@@ -857,7 +841,6 @@ export const App: React.FC = () => {
     void refreshPoints(settings.apiUrl, settings.token, true);
   }, [loadNodesAndPings, refreshPoints, refreshPublicIp, settings.apiUrl, settings.token, user]);
 
-  // Periodically refresh points balance while VPN or Provider mode is active
   useEffect(() => {
     if (!user || !settings.token) return;
     if (!vpnState.connected && !providerState.active) return;
@@ -2510,7 +2493,7 @@ export const App: React.FC = () => {
                           : updateState.status === 'downloading'
                           ? `새 버전(v${updateState.availableVersion ?? ''}) 다운로드 중... (${updateState.progress}%)`
                           : updateState.status === 'downloaded'
-                          ? `v${updateState.availableVersion ?? ''} 준비 완료 — 재시작하면 자동으로 설치됩니다.`
+                          ? `v${updateState.availableVersion ?? ''} 준비 완료 - 재시작하면 자동으로 설치됩니다.`
                           : updateState.status === 'available'
                           ? updateState.manualDownloadUrl
                             ? `새 버전(v${updateState.availableVersion ?? ''})이 있습니다. macOS는 설치 파일(.dmg)을 내려받아 덮어씌워 주세요.`
@@ -2593,7 +2576,7 @@ export const App: React.FC = () => {
                         await patchSettings({ apiUrl: normalized });
                         try {
                           const h = await apiClient.checkHealth(normalized);
-                          showToast(`게이트웨이 확인 및 저장 완료 (${h.rttMs} ms) — 이제 전원 버튼을 눌러 연결하세요.`);
+                          showToast(`게이트웨이 확인 및 저장 완료 (${h.rttMs} ms) - 이제 전원 버튼을 눌러 연결하세요.`);
                         } catch {
                           showToast('주소는 저장되었으나 현재 해당 주소에 응답이 없습니다.');
                         }
@@ -2832,7 +2815,7 @@ export const App: React.FC = () => {
                               whiteSpace: 'nowrap',
                             }}
                           >
-                            {liveUrl || '꺼져 있음 — 새 노트북·폰 초대 시 [외부 주소 열기]를 눌러 주세요'}
+                            {liveUrl || '꺼져 있음 - 새 노트북·폰 초대 시 [외부 주소 열기]를 눌러 주세요'}
                           </div>
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
@@ -2875,7 +2858,6 @@ export const App: React.FC = () => {
                                 }
                                 setTogglingRelay(true);
                                 try {
-                                  // 1. Try local zero-install SSH HTTPS relay first (unaffected by trycloudflare 429 rate-limits)
                                   if (window.vpnDesktop?.startRelay) {
                                     const r = await window.vpnDesktop.startRelay();
                                     if (r.active && r.url) {
@@ -2884,7 +2866,6 @@ export const App: React.FC = () => {
                                       return;
                                     }
                                   }
-                                  // 2. Fallback to server-side cloudflared restart
                                   if (settings.token) {
                                     const srv = await apiClient.restartOnboardingTunnel(
                                       settings.apiUrl,

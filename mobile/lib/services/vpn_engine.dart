@@ -8,8 +8,6 @@ import 'package:wireguard_flutter/wireguard_flutter.dart';
 
 import '../models/vpn_models.dart';
 
-/// Optional bridge for native Mysterium (`myst`) mobile SDK.
-/// When not bundled, [MobileVpnEngine] falls back to standard WireGuard tunnel profiles.
 abstract class MystMobileBridge {
   bool get isSupported;
   Future<void> connectP2P({required String providerIdentity});
@@ -105,8 +103,6 @@ class MobileVpnEngine {
     );
   }
 
-  /// Connects to a P2P node via native `myst` SDK when available,
-  /// otherwise falls back to the WireGuard tunnel session.
   Future<void> startNodeTunnel({
     required VpnNode node,
     ConnectSession? fallbackSession,
@@ -141,7 +137,6 @@ class MobileVpnEngine {
     }
   }
 
-  /// Shares a ready-to-import `.conf` file (ideal fallback on iOS without a paid NetworkExtension profile).
   Future<void> exportProfileFile(ConnectSession session) async {
     final dir = await getTemporaryDirectory();
     final safeRegion = session.region.toLowerCase();

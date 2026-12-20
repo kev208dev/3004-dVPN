@@ -1,4 +1,3 @@
-"""SQLite persistence layer for 3004-VPN Central Control Plane."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -9,10 +8,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Iterator
 
-
 def utc_now_iso() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-
 
 class ControlPlaneDB:
     def __init__(self, data_dir: Path) -> None:
@@ -39,7 +36,6 @@ class ControlPlaneDB:
 
     @contextmanager
     def immediate_conn(self) -> Iterator[sqlite3.Connection]:
-        """Acquire a serialized SQLite write lock (BEGIN IMMEDIATE) for atomic point settlement."""
         c = sqlite3.connect(self.db_path, timeout=10.0, isolation_level=None)
         c.row_factory = sqlite3.Row
         c.execute("PRAGMA foreign_keys = ON")
@@ -143,7 +139,6 @@ class ControlPlaneDB:
                     ON point_ledger(session_id);
                 """
             )
-            # Seamless migrations for existing SQLite databases
             user_cols = {row["name"] for row in c.execute("PRAGMA table_info(users)")}
             if "token_version" not in user_cols:
                 c.execute("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1")

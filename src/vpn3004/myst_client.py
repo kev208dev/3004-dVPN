@@ -1,9 +1,3 @@
-"""Mysterium (`myst`) sidecar daemon lifecycle manager & Tequilapi REST wrapper.
-
-Isolates `myst` to a private NATS broker + Discovery server with zero crypto pricing
-(`price=0`), delegating NAT hole-punching and WireGuard P2P tunnels to `myst` while
-preserving 3004-VPN's conflict detection and Wi-Fi DNS/route restoration hooks.
-"""
 from __future__ import annotations
 
 import atexit
@@ -21,7 +15,6 @@ from .firewall_guard import ProviderFirewallGuard
 from .network_hooks import pause_conflicting_vpns, restore_wifi_dns_and_routes
 
 ZERO_HERMES_ID = "0x0000000000000000000000000000000000000000"
-
 
 @dataclass
 class MystConfig:
@@ -48,15 +41,12 @@ class MystConfig:
     def tequilapi_url(self) -> str:
         return f"http://{self.tequilapi_host}:{self.tequilapi_port}"
 
-
 class TequilapiError(RuntimeError):
     def __init__(self, message: str, status_code: int = 0) -> None:
         super().__init__(message)
         self.status_code = status_code
 
-
 class MystSidecarClient:
-    """Controls the local `myst` sidecar daemon and Tequilapi (127.0.0.1:4050)."""
 
     def __init__(
         self,
@@ -113,16 +103,7 @@ class MystSidecarClient:
             raise TequilapiError(f"Tequilapi {method} {path} returned HTTP {status_code}: {data}", status_code)
         return data
 
-    # ---------------- Daemon Lifecycle ---------------- #
-
     def build_daemon_command(self) -> list[str]:
-        """Build isolated private-network `myst` (>=1.43) daemon command.
-
-        Note: In myst 1.43+, `--payment.price-gib`, `--payment.price-hour`, and
-        `--agreed-terms-and-conditions` are `service` subcommand flags rather than
-        global `daemon` flags. Zero-pricing is enforced via the private Discovery
-        server and `POST /services` options.
-        """
         cmd = [
             self.config.myst_bin,
             f"--tequilapi.address={self.config.tequilapi_host}",
@@ -137,7 +118,6 @@ class MystSidecarClient:
         return cmd
 
     def start_daemon(self, wait_ready_sec: float = 45.0) -> bool:
-        """Start `myst` sidecar process and wait until Tequilapi /healthcheck responds."""
         if self._proc is not None and self._proc.poll() is None:
             return True
 
@@ -173,7 +153,6 @@ class MystSidecarClient:
         raise TimeoutError(f"myst Tequilapi ({self.config.tequilapi_url}) did not become ready in {wait_ready_sec}s")
 
     def stop_daemon(self) -> None:
-        """Stop `myst` sidecar cleanly and always run Wi-Fi DNS/route restoration hook."""
         try:
             if self._proc is not None and self._proc.poll() is None:
                 self._proc.terminate()
@@ -189,7 +168,6 @@ class MystSidecarClient:
         return dict(self._request("GET", "/healthcheck", None, 3.0) or {})
 
     def ensure_identity(self, passphrase: str = "") -> str:
-        """Return an existing unlocked identity or create and unlock a new one."""
         data = self._request("GET", "/identities", None, 8.0) or {}
         identities = data.get("identities", []) if isinstance(data, dict) else []
         identity = ""
@@ -207,8 +185,6 @@ class MystSidecarClient:
                 pass
         return identity
 
-    # ---------------- Consumer API ---------------- #
-
     def get_proposals(self, service_type: str = "wireguard") -> list[dict[str, Any]]:
         query = urllib.parse.urlencode({"service_type": service_type})
         data = self._request("GET", f"/proposals?{query}")
@@ -222,7 +198,6 @@ class MystSidecarClient:
         provider_id: str,
         service_type: str = "wireguard",
     ) -> dict[str, Any]:
-        """Connect P2P WireGuard tunnel via Tequilapi with pre-connect conflict guard & rollback hook."""
         self._pre_connect_hook()
         payload = {
             "consumer_id": consumer_id,
@@ -237,7 +212,6 @@ class MystSidecarClient:
             raise
 
     def disconnect(self) -> dict[str, Any]:
-        """Disconnect active P2P tunnel and ALWAYS restore Wi-Fi DNS/routing tables."""
         try:
             return dict(self._request("DELETE", "/connection", None, 8.0) or {})
         finally:
@@ -246,14 +220,11 @@ class MystSidecarClient:
     def get_connection_status(self) -> dict[str, Any]:
         return dict(self._request("GET", "/connection", None, 4.0) or {})
 
-    # ---------------- Provider API ---------------- #
-
     def start_wireguard_service(
         self,
         provider_id: str,
         access_policies: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Enable Provider egress firewall guard BEFORE starting WireGuard exit service."""
         self._firewall_guard.enable(self._provider_interface)
         payload: dict[str, Any] = {
             "provider_id": provider_id,
@@ -272,7 +243,6 @@ class MystSidecarClient:
             raise
 
     def stop_wireguard_service(self, service_id: str) -> None:
-        """Stop WireGuard exit service and ALWAYS roll back Provider firewall guard."""
         safe_id = urllib.parse.quote(service_id, safe="")
         try:
             self._request("DELETE", f"/services/{safe_id}", None, 8.0)

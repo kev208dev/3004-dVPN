@@ -1,4 +1,3 @@
-"""삼천포(3004) VPN — Hybrid WireGuard & Mysterium dVPN Control Library."""
 
 from .firewall_guard import ProviderFirewallGuard
 from .myst_client import MystConfig, MystSidecarClient, TequilapiError

@@ -583,7 +583,7 @@ function broadcastState(): void {
 
 const MAC_HELPER_PATH = '/usr/local/libexec/vpn3004-helper';
 const MAC_BUNDLED_WG_INSTALL_DIR = '/usr/local/libexec/vpn3004-wg';
-const MAC_HELPER_VERSION = 'v8';
+const MAC_HELPER_VERSION = 'v9';
 const MAC_WARP_CLI = '/Applications/Cloudflare WARP.app/Contents/Resources/warp-cli';
 const WIN_WARP_CLI = path.join(
   process.env['ProgramFiles'] || 'C:\\Program Files',
@@ -1010,6 +1010,65 @@ async function ensureMacPrivilegedHelper(): Promise<void> {
     '    /sbin/pfctl -a vpn3004_provider -F all >/dev/null 2>&1 || true',
     '    rm -f /usr/local/etc/wireguard/pf-provider.conf',
     '    ;;',
+    '  provider-up)',
+    '    acquire_lock',
+    '    PCONF="/usr/local/etc/wireguard/wg3004p.conf"',
+    '    mkdir -p /usr/local/etc/wireguard /var/run/wireguard',
+    '    if [ -f "$PCONF" ]; then',
+    '      wg-quick down "$PCONF" >/dev/null 2>&1 || true',
+    '      sleep 0.3',
+    '    fi',
+    '    cat > "$PCONF"',
+    '    chmod 600 "$PCONF"',
+    '    wg-quick up "$PCONF"',
+    '    /usr/sbin/sysctl -w net.inet.ip.forwarding=1 >/dev/null 2>&1 || true',
+    '    EXT_IF="$(/sbin/route -n get default 2>/dev/null | awk \'/interface:/{print $2; exit}\')"',
+    '    if [ -n "$EXT_IF" ]; then',
+    '      PF_NAT="/usr/local/etc/wireguard/pf-provider-nat.conf"',
+    '      echo "nat on ${EXT_IF} from 10.182.0.0/24 to any -> (${EXT_IF})" > "$PF_NAT"',
+    '      chmod 600 "$PF_NAT"',
+    '      /sbin/pfctl -a vpn3004_provider_nat -f "$PF_NAT" >/dev/null 2>&1 || true',
+    '      /sbin/pfctl -e >/dev/null 2>&1 || true',
+    '    fi',
+    '    ;;',
+    '  provider-down)',
+    '    acquire_lock',
+    '    PCONF="/usr/local/etc/wireguard/wg3004p.conf"',
+    '    if [ -f "$PCONF" ]; then',
+    '      wg-quick down "$PCONF" >/dev/null 2>&1 || true',
+    '      rm -f "$PCONF"',
+    '    fi',
+    '    /sbin/pfctl -a vpn3004_provider_nat -F all >/dev/null 2>&1 || true',
+    '    rm -f /usr/local/etc/wireguard/pf-provider-nat.conf',
+    '    /usr/sbin/sysctl -w net.inet.ip.forwarding=0 >/dev/null 2>&1 || true',
+    '    ;;',
+    '  provider-peer-set)',
+    '    acquire_lock',
+    '    IFACE="$(cat /var/run/wireguard/wg3004p.name 2>/dev/null || true)"',
+    '    [ -n "$IFACE" ] || exit 1',
+    '    PUB="$2"',
+    '    ALLOWED="$3"',
+    '    PSK_TMP="$(mktemp /tmp/wg3004_psk.XXXXXX)"',
+    '    chmod 600 "$PSK_TMP"',
+    '    cat > "$PSK_TMP"',
+    '    if [ -s "$PSK_TMP" ]; then',
+    '      wg set "$IFACE" peer "$PUB" preshared-key "$PSK_TMP" allowed-ips "$ALLOWED"',
+    '    else',
+    '      wg set "$IFACE" peer "$PUB" allowed-ips "$ALLOWED"',
+    '    fi',
+    '    rm -f "$PSK_TMP"',
+    '    ;;',
+    '  provider-peer-remove)',
+    '    acquire_lock',
+    '    IFACE="$(cat /var/run/wireguard/wg3004p.name 2>/dev/null || true)"',
+    '    [ -n "$IFACE" ] || exit 0',
+    '    wg set "$IFACE" peer "$2" remove >/dev/null 2>&1 || true',
+    '    ;;',
+    '  provider-transfer)',
+    '    IFACE="$(cat /var/run/wireguard/wg3004p.name 2>/dev/null || true)"',
+    '    [ -n "$IFACE" ] || exit 0',
+    '    wg show "$IFACE" transfer 2>/dev/null || true',
+    '    ;;',
     '  *)',
     '    exit 2',
     '    ;;',
@@ -1050,7 +1109,18 @@ async function ensureMacPrivilegedHelper(): Promise<void> {
 }
 
 function invokeMacHelper(
-  action: 'up' | 'up-cached' | 'down' | 'repair' | 'provider-guard-on' | 'provider-guard-off',
+  action:
+    | 'up'
+    | 'up-cached'
+    | 'down'
+    | 'repair'
+    | 'provider-guard-on'
+    | 'provider-guard-off'
+    | 'provider-up'
+    | 'provider-down'
+    | 'provider-peer-set'
+    | 'provider-peer-remove'
+    | 'provider-transfer',
   configText?: string,
   extraArgs: string[] = []
 ): Promise<string> {
@@ -1718,6 +1788,37 @@ function getDvpnController(): ElectronDvpnController {
         if (process.platform === 'darwin' && (await isMacHelperReady())) {
           await invokeMacHelper('provider-guard-off');
         }
+      },
+      startMacProvider: async (configText: string) => {
+        if (process.platform !== 'darwin') return;
+        const wgQuick = findMacBinary('wg-quick');
+        if (!wgQuick) {
+          throw new Error(
+            'macOS WireGuard CLI(wireguard-tools)가 설치되지 않았습니다. 터미널에서 brew install wireguard-tools 를 실행해 주세요.'
+          );
+        }
+        await ensureMacPrivilegedHelper();
+        await invokeMacHelper('provider-up', configText);
+      },
+      stopMacProvider: async () => {
+        if (process.platform === 'darwin' && (await isMacHelperReady())) {
+          await invokeMacHelper('provider-down').catch(() => undefined);
+        }
+      },
+      setMacProviderPeer: async (publicKey: string, allowedIp: string, presharedKey: string) => {
+        if (process.platform !== 'darwin') return;
+        await invokeMacHelper('provider-peer-set', presharedKey ? `${presharedKey}\n` : '', [
+          publicKey,
+          allowedIp,
+        ]);
+      },
+      removeMacProviderPeer: async (publicKey: string) => {
+        if (process.platform !== 'darwin') return;
+        await invokeMacHelper('provider-peer-remove', undefined, [publicKey]).catch(() => undefined);
+      },
+      readMacProviderTransfer: async () => {
+        if (process.platform !== 'darwin' || !(await isMacHelperReady())) return '';
+        return invokeMacHelper('provider-transfer').catch(() => '');
       },
       beforeConnectP2P: async () => {
         const check = await detectConflictingVpns().catch(() => ({ conflicts: [], hasWarp: false }));

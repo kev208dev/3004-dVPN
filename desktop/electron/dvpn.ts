@@ -47,6 +47,11 @@ export interface DvpnControllerHooks {
   findWindowsWgExe: () => string | null;
   enableMacFirewall: (iface: string) => Promise<void>;
   disableMacFirewall: () => Promise<void>;
+  startMacProvider?: (configText: string) => Promise<void>;
+  stopMacProvider?: () => Promise<void>;
+  setMacProviderPeer?: (publicKey: string, allowedIp: string, presharedKey: string) => Promise<void>;
+  removeMacProviderPeer?: (publicKey: string) => Promise<void>;
+  readMacProviderTransfer?: () => Promise<string>;
   beforeConnectP2P: () => Promise<void>;
   afterDisconnectP2P: () => Promise<void>;
 }
@@ -491,8 +496,16 @@ export class ElectronDvpnController {
       return;
     }
 
+    if (process.platform === 'darwin') {
+      if (!this.hooks.startMacProvider) {
+        throw new Error('macOS Provider 헬퍼가 초기화되지 않았습니다.');
+      }
+      await this.hooks.startMacProvider(confContent);
+      return;
+    }
+
     throw new Error(
-      `현재 플랫폼(${process.platform})에서는 WireGuard Provider 공유 모드를 아직 지원하지 않습니다. Windows 또는 Linux/Raspberry Pi에서 실행해 주세요.`
+      `현재 플랫폼(${process.platform})에서는 WireGuard Provider 공유 모드를 아직 지원하지 않습니다.`
     );
   }
 
@@ -526,6 +539,11 @@ export class ElectronDvpnController {
           }).catch(() => undefined);
         }
       }
+      return;
+    }
+
+    if (process.platform === 'darwin') {
+      await this.hooks.stopMacProvider?.().catch(() => undefined);
       return;
     }
 
@@ -677,6 +695,14 @@ export class ElectronDvpnController {
   }
 
   private async applyPeerToWireGuard(peer: DesiredPeer): Promise<void> {
+    if (process.platform === 'darwin' && this.hooks.setMacProviderPeer) {
+      await this.hooks.setMacProviderPeer(
+        peer.public_key,
+        `${peer.assigned_ip}/32`,
+        peer.preshared_key || ''
+      );
+      return;
+    }
     const { bin, iface } = this.getWgCliCommand();
     const args = ['set', iface, 'peer', peer.public_key];
     let pskTmp: string | null = null;
@@ -699,6 +725,10 @@ export class ElectronDvpnController {
   }
 
   private async removePeerFromWireGuard(publicKey: string): Promise<void> {
+    if (process.platform === 'darwin' && this.hooks.removeMacProviderPeer) {
+      await this.hooks.removeMacProviderPeer(publicKey);
+      return;
+    }
     const { bin, iface } = this.getWgCliCommand();
     await execFileAsync(bin, ['set', iface, 'peer', publicKey, 'remove'], {
       windowsHide: true,
@@ -707,13 +737,19 @@ export class ElectronDvpnController {
   }
 
   private async readWireGuardTransferStats(): Promise<Map<string, { rx: number; tx: number }>> {
-    const { bin, iface } = this.getWgCliCommand();
     const result = new Map<string, { rx: number; tx: number }>();
     try {
-      const { stdout } = await execFileAsync(bin, ['show', iface, 'transfer'], {
-        windowsHide: true,
-        timeout: 4000,
-      });
+      let stdout = '';
+      if (process.platform === 'darwin' && this.hooks.readMacProviderTransfer) {
+        stdout = await this.hooks.readMacProviderTransfer();
+      } else {
+        const { bin, iface } = this.getWgCliCommand();
+        const out = await execFileAsync(bin, ['show', iface, 'transfer'], {
+          windowsHide: true,
+          timeout: 4000,
+        });
+        stdout = out.stdout;
+      }
       for (const rawLine of stdout.split(/\r?\n/)) {
         const line = rawLine.trim();
         if (!line) continue;

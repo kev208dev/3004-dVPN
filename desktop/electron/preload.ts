@@ -34,6 +34,13 @@ contextBridge.exposeInMainWorld('vpnDesktop', {
   getRelayState: () => ipcRenderer.invoke('relay:get-state'),
   startRelay: () => ipcRenderer.invoke('relay:start'),
   stopRelay: () => ipcRenderer.invoke('relay:stop'),
+  httpRequest: (payload: {
+    url: string;
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string;
+    timeoutMs?: number;
+  }) => ipcRenderer.invoke('api:request', payload),
   getProviderState: () => ipcRenderer.invoke('dvpn:provider-state'),
   startProviderMode: (payload: {
     apiUrl: string;

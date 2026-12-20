@@ -43,6 +43,25 @@ async function fetchOnce(
   headers: Record<string, string>,
   timeoutMs: number
 ): Promise<Response> {
+  if (typeof window !== 'undefined' && window.vpnDesktop?.httpRequest) {
+    const res = await window.vpnDesktop.httpRequest({
+      url,
+      method: options.method || 'GET',
+      headers,
+      body: typeof options.body === 'string' ? options.body : undefined,
+      timeoutMs,
+    });
+    if (res.status === 0) {
+      if (res.timeout) {
+        throw new DOMException(res.error || 'TimeoutError', 'TimeoutError');
+      }
+      throw new TypeError(res.error || 'Failed to fetch');
+    }
+    return new Response(res.text, {
+      status: res.status,
+      headers: { 'content-type': res.contentType || 'application/json' },
+    });
+  }
   return fetch(url, {
     ...options,
     headers,

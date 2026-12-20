@@ -224,6 +224,20 @@ declare global {
       getRelayState: () => Promise<OnboardingTunnelState>;
       startRelay: () => Promise<OnboardingTunnelState>;
       stopRelay: () => Promise<OnboardingTunnelState>;
+      httpRequest?: (payload: {
+        url: string;
+        method?: string;
+        headers?: Record<string, string>;
+        body?: string;
+        timeoutMs?: number;
+      }) => Promise<{
+        ok: boolean;
+        status: number;
+        contentType: string;
+        text: string;
+        timeout?: boolean;
+        error?: string;
+      }>;
       getProviderState: () => Promise<ProviderRuntimeState>;
       startProviderMode: (payload: {
         apiUrl: string;

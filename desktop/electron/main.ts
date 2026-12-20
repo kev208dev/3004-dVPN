@@ -1987,6 +1987,47 @@ app.whenReady().then(async () => {
   ipcMain.handle('relay:start', async () => startOnboardingRelay());
   ipcMain.handle('relay:stop', () => stopOnboardingRelay());
 
+  ipcMain.handle(
+    'api:request',
+    async (
+      _evt,
+      payload: {
+        url: string;
+        method?: string;
+        headers?: Record<string, string>;
+        body?: string;
+        timeoutMs?: number;
+      }
+    ) => {
+      try {
+        const res = await fetch(payload.url, {
+          method: payload.method || 'GET',
+          headers: payload.headers,
+          body: payload.body,
+          signal: AbortSignal.timeout(payload.timeoutMs ?? 7000),
+        });
+        const text = await res.text();
+        return {
+          ok: res.ok,
+          status: res.status,
+          contentType: res.headers.get('content-type') || '',
+          text,
+        };
+      } catch (err) {
+        const isTimeout =
+          err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+        return {
+          ok: false,
+          status: 0,
+          contentType: '',
+          text: '',
+          timeout: isTimeout,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+  );
+
   ipcMain.handle('dvpn:provider-state', () => getDvpnController().getProviderState());
   ipcMain.handle('dvpn:provider-start', async (_evt, payload: ProviderStartPayload) => {
     if (state.connected || state.connecting) {

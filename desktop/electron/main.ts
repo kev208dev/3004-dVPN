@@ -18,6 +18,7 @@ import { execFile, spawn, ChildProcess } from 'child_process';
 import { promisify } from 'util';
 import { autoUpdater } from 'electron-updater';
 import { ElectronDvpnController, ProviderStartPayload } from './dvpn';
+import { captureRelayBypassInfo, ConsumerRelayBridge, RelayBypassInfo } from './relay';
 
 const execFileAsync = promisify(execFile);
 
@@ -1270,7 +1271,102 @@ async function runWindowsWireGuardElevated(args: string[], autoInstall = false):
   }
 }
 
-async function startWireGuardTunnel(configText: string, assignedIp: string, nodeName: string): Promise<TunnelRuntimeState> {
+let activeConsumerRelay: ConsumerRelayBridge | null = null;
+let relayFallbackGeneration = 0;
+
+interface TunnelRelayOptions {
+  nodeId?: string;
+  isP2P?: boolean;
+  apiUrl?: string;
+  token?: string;
+}
+
+async function stopConsumerRelay(): Promise<void> {
+  relayFallbackGeneration += 1;
+  if (activeConsumerRelay) {
+    const relay = activeConsumerRelay;
+    activeConsumerRelay = null;
+    await relay.stop().catch(() => undefined);
+  }
+}
+
+function extractPeerPublicKey(configText: string): string | null {
+  const m = configText.match(/^\s*PublicKey\s*=\s*([^\s#]+)/m);
+  return m ? m[1].trim() : null;
+}
+
+async function switchTunnelEndpointToLocalRelay(peerPublicKey: string, localPort: number): Promise<void> {
+  const endpoint = `127.0.0.1:${localPort}`;
+  if (process.platform === 'win32') {
+    const wgBin =
+      findWindowsWgExe() ||
+      path.join(process.env['ProgramFiles'] || 'C:\\Program Files', 'WireGuard', 'wg.exe');
+    await execFileAsync(wgBin, ['set', WIN_CONSUMER_TUNNEL, 'peer', peerPublicKey, 'endpoint', endpoint], {
+      windowsHide: true,
+      timeout: 5000,
+    });
+    return;
+  }
+  if (process.platform === 'linux') {
+    await execFileAsync('wg', ['set', 'wg3004', 'peer', peerPublicKey, 'endpoint', endpoint], {
+      timeout: 5000,
+    });
+    return;
+  }
+  throw new Error('이 플랫폼에서는 자동 릴레이 엔드포인트 전환이 아직 지원되지 않습니다.');
+}
+
+async function runP2PRelayFallbackWatch(
+  gen: number,
+  relayOpts: Required<Pick<TunnelRelayOptions, 'nodeId' | 'apiUrl' | 'token'>>,
+  peerPublicKey: string,
+  bypassInfo: RelayBypassInfo | null
+): Promise<void> {
+  // Give direct P2P WireGuard handshake ~4.5 seconds before activating WebSocket relay fallback
+  for (let i = 0; i < 9; i++) {
+    await new Promise((r) => setTimeout(r, 500));
+    if (gen !== relayFallbackGeneration || !state.connected) return;
+    const sample = await sampleTransferBytes();
+    if (sample && sample.alive && sample.rx > 0) {
+      return; // Direct P2P succeeded!
+    }
+  }
+  if (gen !== relayFallbackGeneration || !state.connected) return;
+
+  state.statusMessage = '직접 P2P 차단 감지 — 안전 릴레이 우회로 자동 전환 중...';
+  broadcastState();
+
+  const bridge = new ConsumerRelayBridge(relayOpts.apiUrl, relayOpts.token, relayOpts.nodeId, bypassInfo);
+  try {
+    const localPort = await bridge.start();
+    if (gen !== relayFallbackGeneration || !state.connected) {
+      await bridge.stop();
+      return;
+    }
+    activeConsumerRelay = bridge;
+    await switchTunnelEndpointToLocalRelay(peerPublicKey, localPort);
+    if (gen !== relayFallbackGeneration || !state.connected) {
+      await stopConsumerRelay();
+      return;
+    }
+    state.statusMessage = '릴레이 우회 연결됨 (이중 NAT 자동 통과)';
+    broadcastState();
+  } catch (err) {
+    await bridge.stop().catch(() => undefined);
+    if (gen === relayFallbackGeneration && state.connected) {
+      const msg = err instanceof Error ? err.message : String(err);
+      state.statusMessage = `직접 P2P 및 릴레이 우회 실패: ${msg}`;
+      broadcastState();
+    }
+  }
+}
+
+async function startWireGuardTunnel(
+  configText: string,
+  assignedIp: string,
+  nodeName: string,
+  relayOpts?: TunnelRelayOptions
+): Promise<TunnelRuntimeState> {
   if (dvpnController?.getProviderState().active || dvpnController?.getProviderState().starting) {
     throw new Error('Provider 공유 모드가 켜져 있어 VPN에 연결할 수 없습니다. 먼저 공유 모드를 꺼주세요.');
   }
@@ -1278,6 +1374,8 @@ async function startWireGuardTunnel(configText: string, assignedIp: string, node
     return { ...state };
   }
   tunnelOpInFlight = true;
+  await stopConsumerRelay();
+  const currentGen = relayFallbackGeneration;
   state.connecting = true;
   state.lastError = null;
   state.statusMessage = null;
@@ -1288,6 +1386,15 @@ async function startWireGuardTunnel(configText: string, assignedIp: string, node
   fs.mkdirSync(tunnelDir, { recursive: true });
 
   const normalizedConfig = normalizeWireGuardConfig(configText);
+  const canRelayFallback = Boolean(
+    relayOpts?.isP2P && relayOpts.nodeId && relayOpts.apiUrl && relayOpts.token
+  );
+  const peerPublicKey = canRelayFallback ? extractPeerPublicKey(normalizedConfig) : null;
+  // Capture physical default gateway & relay host IPs BEFORE WireGuard installs 0.0.0.0/0
+  const bypassInfo =
+    canRelayFallback && relayOpts?.apiUrl
+      ? await captureRelayBypassInfo(relayOpts.apiUrl).catch(() => null)
+      : null;
 
   try {
     if (process.platform === 'win32') {
@@ -1329,6 +1436,14 @@ async function startWireGuardTunnel(configText: string, assignedIp: string, node
     state.connectedAt = Date.now();
     startStatsPolling();
     broadcastState();
+    if (canRelayFallback && peerPublicKey && relayOpts?.nodeId && relayOpts.apiUrl && relayOpts.token) {
+      void runP2PRelayFallbackWatch(
+        currentGen,
+        { nodeId: relayOpts.nodeId, apiUrl: relayOpts.apiUrl, token: relayOpts.token },
+        peerPublicKey,
+        bypassInfo
+      );
+    }
     return { ...state };
   } catch (err) {
     state.connected = false;
@@ -1352,6 +1467,7 @@ async function stopWireGuardTunnel(silent = false): Promise<TunnelRuntimeState> 
     broadcastState();
   }
   stopStatsPolling();
+  await stopConsumerRelay();
 
   try {
     if (process.platform === 'win32') {
@@ -1381,6 +1497,7 @@ async function stopWireGuardTunnel(silent = false): Promise<TunnelRuntimeState> 
 
 async function repairNetworkState(): Promise<boolean> {
   stopStatsPolling();
+  await stopConsumerRelay();
   if (process.platform === 'darwin') {
     await ensureMacPrivilegedHelper();
     await invokeMacHelper('repair');
@@ -1626,6 +1743,7 @@ function getDvpnController(): ElectronDvpnController {
 app.on('before-quit', () => {
   isQuitting = true;
   stopOnboardingRelay();
+  void stopConsumerRelay();
   if (dvpnController) {
     void dvpnController.shutdown();
   }
@@ -1688,8 +1806,24 @@ app.whenReady().then(async () => {
 
   ipcMain.handle(
     'vpn:connect',
-    async (_evt, payload: { config: string; assignedIp: string; nodeName: string }) => {
-      return startWireGuardTunnel(payload.config, payload.assignedIp, payload.nodeName);
+    async (
+      _evt,
+      payload: {
+        config: string;
+        assignedIp: string;
+        nodeName: string;
+        nodeId?: string;
+        isP2P?: boolean;
+        apiUrl?: string;
+        token?: string;
+      }
+    ) => {
+      return startWireGuardTunnel(payload.config, payload.assignedIp, payload.nodeName, {
+        nodeId: payload.nodeId,
+        isP2P: payload.isP2P,
+        apiUrl: payload.apiUrl,
+        token: payload.token,
+      });
     }
   );
 

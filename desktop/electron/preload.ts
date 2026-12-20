@@ -8,8 +8,15 @@ contextBridge.exposeInMainWorld('vpnDesktop', {
   minimizeWindow: () => ipcRenderer.invoke('win:minimize'),
   toggleMaximizeWindow: () => ipcRenderer.invoke('win:toggle-maximize'),
   closeWindow: () => ipcRenderer.invoke('win:close'),
-  connectTunnel: (payload: { config: string; assignedIp: string; nodeName: string }) =>
-    ipcRenderer.invoke('vpn:connect', payload),
+  connectTunnel: (payload: {
+    config: string;
+    assignedIp: string;
+    nodeName: string;
+    nodeId?: string;
+    isP2P?: boolean;
+    apiUrl?: string;
+    token?: string;
+  }) => ipcRenderer.invoke('vpn:connect', payload),
   connectCachedTunnel: (payload: { nodeName: string }) =>
     ipcRenderer.invoke('vpn:connect-cached', payload),
   disconnectTunnel: () => ipcRenderer.invoke('vpn:disconnect'),

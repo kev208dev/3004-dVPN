@@ -5,6 +5,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
+import { ProviderRelayBridge } from './relay';
 
 const execFileAsync = promisify(execFile);
 
@@ -23,6 +24,7 @@ export interface ProviderRuntimeState {
   publicKey: string | null;
   endpoint: string | null;
   upnpMapped: boolean;
+  relayConnected?: boolean;
   activeSessions: number;
   sharedBytes: number;
   earnedPoints: number;
@@ -280,6 +282,7 @@ export class ElectronDvpnController {
   private activeNodeName: string | null = null;
   private activeListenPort: number = PROVIDER_DEFAULT_PORT;
   private activeUpnpCtrl: UpnpControlInfo | null = null;
+  private relayBridge: ProviderRelayBridge | null = null;
   private providerKeypair: { privateKey: string; publicKey: string } | null = null;
   private appliedPeers = new Map<string, DesiredPeer>();
   private prevPeerTransfer = new Map<string, { rx: number; tx: number }>();
@@ -292,6 +295,7 @@ export class ElectronDvpnController {
     publicKey: null,
     endpoint: null,
     upnpMapped: false,
+    relayConnected: false,
     activeSessions: 0,
     sharedBytes: 0,
     earnedPoints: 0,
@@ -791,11 +795,31 @@ export class ElectronDvpnController {
         publicKey: kp.publicKey,
         endpoint,
         upnpMapped,
+        relayConnected: false,
         activeSessions: 0,
         sharedBytes: 0,
         earnedPoints: 0,
         lastError: null,
       });
+
+      // Keep a persistent WebSocket UDP relay open so consumers behind double-NAT or
+      // UDP-blocking firewalls (or when this provider is behind double-NAT) still connect.
+      if (this.relayBridge) {
+        this.relayBridge.stop();
+        this.relayBridge = null;
+      }
+      this.relayBridge = new ProviderRelayBridge(
+        apiBase,
+        payload.token,
+        nodeId,
+        listenPort,
+        (relayConnected) => {
+          if (this.providerState.active) {
+            this.emitProviderState({ relayConnected });
+          }
+        }
+      );
+      this.relayBridge.start();
 
       const runTick = async () => {
         if (!this.providerState.active || this.tickInFlight) return;
@@ -818,6 +842,10 @@ export class ElectronDvpnController {
 
       return this.getProviderState();
     } catch (err) {
+      if (this.relayBridge) {
+        this.relayBridge.stop();
+        this.relayBridge = null;
+      }
       if (wgStarted) {
         await this.stopWireGuardProviderInterface().catch(() => undefined);
       }
@@ -984,6 +1012,10 @@ export class ElectronDvpnController {
       clearInterval(this.workerTimer);
       this.workerTimer = null;
     }
+    if (this.relayBridge) {
+      this.relayBridge.stop();
+      this.relayBridge = null;
+    }
 
     const apiBase = this.activeApiBase;
     const token = this.activeToken;
@@ -1018,6 +1050,7 @@ export class ElectronDvpnController {
       firewallActive: false,
       endpoint: null,
       upnpMapped: false,
+      relayConnected: false,
       activeSessions: 0,
       lastError: null,
     });

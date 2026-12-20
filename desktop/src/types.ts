@@ -201,6 +201,10 @@ declare global {
         config: string;
         assignedIp: string;
         nodeName: string;
+        nodeId?: string;
+        isP2P?: boolean;
+        apiUrl?: string;
+        token?: string;
       }) => Promise<TunnelRuntimeState>;
       connectCachedTunnel: (payload: { nodeName: string }) => Promise<TunnelRuntimeState>;
       disconnectTunnel: () => Promise<TunnelRuntimeState>;

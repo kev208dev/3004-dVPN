@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request, status
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
 
 from .auth import (
@@ -47,6 +47,7 @@ from .schemas import (
     UpdateUserRoleRequest,
     UserOut,
 )
+from .relay import RelayHub
 from .wireguard_driver import LocalWireGuardDriver, RemoteNodeAgentClient
 
 
@@ -68,6 +69,7 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
         interface=os.environ.get("VPN3004_IFACE", "wg0"),
         wg_conf_path=wg_conf_path,
     )
+    relay_hub = RelayHub()
 
     enable_docs = os.environ.get("VPN3004_ENABLE_DOCS") == "1"
     app = FastAPI(
@@ -1290,6 +1292,108 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
     def agent_remove_peer(req: AgentRemovePeerRequest) -> dict[str, str]:
         wg_driver.remove_peer(req.public_key)
         return {"status": "ok"}
+
+    # ---------------- WebSocket UDP Relay Endpoints (Double-NAT / Firewall Traversal) ---------------- #
+
+    def _authenticate_ws_user(ws: WebSocket) -> dict[str, Any] | None:
+        token = (ws.query_params.get("token") or "").strip()
+        if not token:
+            auth = ws.headers.get("authorization") or ""
+            if auth.lower().startswith("bearer "):
+                token = auth.split(" ", 1)[1].strip()
+        if not token:
+            return None
+        try:
+            payload = decode_jwt(token, jwt_secret)
+        except ValueError:
+            return None
+        with db.conn() as c:
+            row = c.execute("SELECT * FROM users WHERE id = ?", (payload.get("sub"),)).fetchone()
+            if not row or not row["enabled"]:
+                return None
+            if int(payload.get("tv", 1)) != int(row["token_version"]):
+                return None
+            return dict(row)
+
+    @app.get("/api/v1/relay/status/{node_id}")
+    def relay_node_status(node_id: str, _: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        return {
+            "node_id": node_id,
+            "relay_online": relay_hub.is_provider_online(node_id),
+            **relay_hub.stats(),
+        }
+
+    @app.websocket("/api/v1/relay/provider/{node_id}")
+    async def relay_provider_ws(ws: WebSocket, node_id: str) -> None:
+        user = _authenticate_ws_user(ws)
+        if not user:
+            await ws.close(code=4401, reason="Unauthorized")
+            return
+        with db.conn() as c:
+            node = c.execute("SELECT * FROM nodes WHERE id = ?", (node_id,)).fetchone()
+            if node and node["provider_user_id"] not in (None, user["id"]) and user["role"] != "admin":
+                await ws.close(code=4403, reason="Forbidden")
+                return
+
+        await ws.accept()
+        await relay_hub.register_provider(node_id, ws)
+        try:
+            while True:
+                msg = await ws.receive()
+                if msg.get("type") == "websocket.disconnect":
+                    break
+                data = msg.get("bytes")
+                if data:
+                    await relay_hub.forward_to_consumer(node_id, data)
+                elif msg.get("text") == "ping":
+                    await ws.send_text("pong")
+        except WebSocketDisconnect:
+            pass
+        except Exception:
+            pass
+        finally:
+            await relay_hub.unregister_provider(node_id, ws)
+
+    @app.websocket("/api/v1/relay/consumer/{node_id}")
+    async def relay_consumer_ws(ws: WebSocket, node_id: str) -> None:
+        user = _authenticate_ws_user(ws)
+        if not user:
+            await ws.close(code=4401, reason="Unauthorized")
+            return
+        with db.conn() as c:
+            node = c.execute("SELECT * FROM nodes WHERE id = ? AND enabled = 1", (node_id,)).fetchone()
+            if not node:
+                await ws.close(code=4404, reason="Node not found")
+                return
+            if node["provider_user_id"] != user["id"] and float(user["points"]) <= 0.0:
+                await ws.close(code=4402, reason="Insufficient points")
+                return
+
+        if not relay_hub.is_provider_online(node_id):
+            await ws.close(code=4404, reason="Provider relay offline")
+            return
+
+        await ws.accept()
+        session_id = relay_hub.register_consumer(node_id, ws)
+        if session_id is None:
+            await ws.close(code=4404, reason="Provider relay offline")
+            return
+        try:
+            while True:
+                msg = await ws.receive()
+                if msg.get("type") == "websocket.disconnect":
+                    break
+                data = msg.get("bytes")
+                if data:
+                    await relay_hub.forward_to_provider(node_id, session_id, data)
+                elif msg.get("text") == "ping":
+                    await ws.send_text("pong")
+        except WebSocketDisconnect:
+            pass
+        except Exception:
+            pass
+        finally:
+            relay_hub.unregister_consumer(node_id, session_id)
 
     return app
 

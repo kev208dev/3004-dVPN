@@ -780,6 +780,10 @@ export const App: React.FC = () => {
               config: issued.config,
               assignedIp: issued.assigned_ip,
               nodeName: issued.node_name,
+              nodeId: target.id,
+              isP2P: isP2PNode,
+              apiUrl: settings.apiUrl,
+              token: settings.token || undefined,
             });
           } else {
             await window.vpnDesktop.connectCachedTunnel({

@@ -42,9 +42,10 @@ export interface RelayBypassInfo {
   hostname: string;
   ips: string[];
   gateway: string | null;
+  ifIndex: number | null;
 }
 
-async function detectDefaultIpv4Gateway(): Promise<string | null> {
+async function detectDefaultIpv4Route(): Promise<{ gateway: string | null; ifIndex: number | null }> {
   try {
     if (process.platform === 'win32') {
       const { stdout } = await execFileAsync(
@@ -52,23 +53,26 @@ async function detectDefaultIpv4Gateway(): Promise<string | null> {
         [
           '-NoProfile',
           '-Command',
-          "Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Where-Object { $_.NextHop -and $_.NextHop -ne '0.0.0.0' } | Sort-Object RouteMetric, InterfaceMetric | Select-Object -First 1 -ExpandProperty NextHop",
+          "$r = Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Where-Object { $_.NextHop -and $_.NextHop -ne '0.0.0.0' } | Sort-Object RouteMetric, InterfaceMetric | Select-Object -First 1; if ($r) { Write-Output \"$($r.NextHop)|$($r.InterfaceIndex)\" }",
         ],
         { windowsHide: true, timeout: 4000 }
       );
-      const gw = stdout.trim().split(/\r?\n/)[0]?.trim();
-      return gw && /^\d+\.\d+\.\d+\.\d+$/.test(gw) ? gw : null;
+      const line = stdout.trim().split(/\r?\n/)[0]?.trim() || '';
+      const [gw, idxStr] = line.split('|');
+      const gateway = gw && /^\d+\.\d+\.\d+\.\d+$/.test(gw) ? gw : null;
+      const ifIndex = idxStr && /^\d+$/.test(idxStr) ? Number(idxStr) : null;
+      return { gateway, ifIndex };
     }
     if (process.platform === 'darwin') {
       const { stdout } = await execFileAsync('/sbin/route', ['-n', 'get', 'default'], { timeout: 3000 });
       const m = stdout.match(/gateway:\s*(\d+\.\d+\.\d+\.\d+)/);
-      return m ? m[1] : null;
+      return { gateway: m ? m[1] : null, ifIndex: null };
     }
     const { stdout } = await execFileAsync('ip', ['-4', 'route', 'show', 'default'], { timeout: 3000 });
     const m = stdout.match(/default via (\d+\.\d+\.\d+\.\d+)/);
-    return m ? m[1] : null;
+    return { gateway: m ? m[1] : null, ifIndex: null };
   } catch {
-    return null;
+    return { gateway: null, ifIndex: null };
   }
 }
 
@@ -79,14 +83,14 @@ export async function captureRelayBypassInfo(apiBase: string): Promise<RelayBypa
     if (!hostname || hostname === '127.0.0.1' || hostname === 'localhost') {
       return null;
     }
-    const [records, gateway] = await Promise.all([
+    const [records, routeInfo] = await Promise.all([
       dns.promises.lookup(hostname, { all: true, family: 4 }).catch(() => []),
-      detectDefaultIpv4Gateway(),
+      detectDefaultIpv4Route(),
     ]);
     const ips = Array.from(new Set(records.map((r) => r.address))).filter(
       (ip) => /^\d+\.\d+\.\d+\.\d+$/.test(ip) && !ip.startsWith('127.')
     );
-    return { hostname, ips, gateway };
+    return { hostname, ips, gateway: routeInfo.gateway, ifIndex: routeInfo.ifIndex };
   } catch {
     return null;
   }
@@ -99,7 +103,11 @@ async function addHostBypassRoutes(info: RelayBypassInfo | null): Promise<string
     try {
       if (process.platform === 'win32') {
         await execFileAsync('route.exe', ['DELETE', ip], { windowsHide: true, timeout: 3000 }).catch(() => undefined);
-        await execFileAsync('route.exe', ['ADD', ip, 'MASK', '255.255.255.255', info.gateway, 'METRIC', '5'], {
+        const args = ['ADD', ip, 'MASK', '255.255.255.255', info.gateway, 'METRIC', '5'];
+        if (info.ifIndex) {
+          args.push('IF', String(info.ifIndex));
+        }
+        await execFileAsync('route.exe', args, {
           windowsHide: true,
           timeout: 3000,
         });
@@ -145,7 +153,7 @@ export class ProviderRelayBridge {
   private reconnectTimer: NodeJS.Timeout | null = null;
   private keepaliveTimer: NodeJS.Timeout | null = null;
   private gcTimer: NodeJS.Timeout | null = null;
-  private sessions = new Map<number, { sock: dgram.Socket; lastActive: number }>();
+  private sessions = new Map<number, { sock: dgram.Socket; ready: boolean; queue: Buffer[]; lastActive: number }>();
 
   constructor(
     private readonly apiBase: string,
@@ -240,6 +248,8 @@ export class ProviderRelayBridge {
     let entry = this.sessions.get(sessionId);
     if (!entry) {
       const sock = dgram.createSocket('udp4');
+      entry = { sock, ready: false, queue: [], lastActive: Date.now() };
+      this.sessions.set(sessionId, entry);
       sock.on('message', (msg) => {
         const cur = this.sessions.get(sessionId);
         if (cur) cur.lastActive = Date.now();
@@ -262,12 +272,21 @@ export class ProviderRelayBridge {
         }
         this.sessions.delete(sessionId);
       });
-      sock.bind(0, '127.0.0.1');
-      entry = { sock, lastActive: Date.now() };
-      this.sessions.set(sessionId, entry);
+      const currentEntry = entry;
+      sock.bind(0, '127.0.0.1', () => {
+        currentEntry.ready = true;
+        while (currentEntry.queue.length > 0) {
+          const pkt = currentEntry.queue.shift();
+          if (pkt) sock.send(pkt, this.localWgPort, '127.0.0.1');
+        }
+      });
     }
     entry.lastActive = Date.now();
-    entry.sock.send(payload, this.localWgPort, '127.0.0.1');
+    if (entry.ready) {
+      entry.sock.send(payload, this.localWgPort, '127.0.0.1');
+    } else if (entry.queue.length < 32) {
+      entry.queue.push(Buffer.from(payload));
+    }
   }
 
   private cleanupIdleSessions(): void {
@@ -395,11 +414,30 @@ export class ConsumerRelayBridge {
       };
 
       const timer = waitForInitialOpen
-        ? setTimeout(() => done(new Error('릴레이 서버 연결 시간 초과')), 5500)
+        ? setTimeout(() => done(new Error('릴레이 서버 연결 시간 초과')), 9000)
         : null;
 
       try {
-        const ws = new WebSocket(url, { handshakeTimeout: 8000, family: 4 });
+        const pinnedIp = this.bypassInfo?.ips?.[0];
+        const wsOpts: WebSocket.ClientOptions = {
+          handshakeTimeout: 8000,
+          family: 4,
+          ...(pinnedIp
+            ? {
+                lookup: (_hostname: string, options: unknown, callback: unknown) => {
+                  if (typeof options === 'object' && options && (options as { all?: boolean }).all) {
+                    (callback as unknown as (err: null, addrs: Array<{ address: string; family: number }>) => void)(
+                      null,
+                      [{ address: pinnedIp, family: 4 }]
+                    );
+                  } else {
+                    (callback as unknown as (err: null, addr: string, family: number) => void)(null, pinnedIp, 4);
+                  }
+                },
+              }
+            : {}),
+        };
+        const ws = new WebSocket(url, wsOpts);
         this.ws = ws;
 
         ws.on('open', () => {
@@ -429,20 +467,22 @@ export class ConsumerRelayBridge {
           this.sock.send(buf, this.wgPeerPort, '127.0.0.1');
         });
 
-        ws.on('close', () => {
+        ws.on('close', (code, reasonBuf) => {
           if (timer) clearTimeout(timer);
           if (this.keepaliveTimer) {
             clearInterval(this.keepaliveTimer);
             this.keepaliveTimer = null;
           }
-          done(new Error('릴레이 서버가 연결을 종료했습니다 (Provider 릴레이 오프라인)'));
+          const reason = reasonBuf ? reasonBuf.toString('utf8') : '';
+          done(new Error(`릴레이 종료 (${code}${reason ? `: ${reason}` : ''})`));
           if (!this.stopped) {
             this.scheduleReconnect();
           }
         });
 
-        ws.on('error', () => {
-          // close event handles cleanup/reject
+        ws.on('error', (err) => {
+          if (timer) clearTimeout(timer);
+          done(new Error(`릴레이 소켓 오류: ${err.message}`));
         });
       } catch (err) {
         if (timer) clearTimeout(timer);

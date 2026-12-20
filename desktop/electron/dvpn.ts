@@ -417,6 +417,7 @@ export class ElectronDvpnController {
         `$ErrorActionPreference = 'Stop'`,
         `$prov = Get-NetIPInterface -InterfaceAlias '${PROVIDER_WIN_TUNNEL}' -AddressFamily IPv4 -ErrorAction SilentlyContinue`,
         `if ($prov) { Set-NetIPInterface -InterfaceIndex $prov.InterfaceIndex -AddressFamily IPv4 -Forwarding Enabled -ErrorAction SilentlyContinue }`,
+        `Set-NetConnectionProfile -InterfaceAlias '${PROVIDER_WIN_TUNNEL}' -NetworkCategory Private -ErrorAction SilentlyContinue`,
         `$defRoute = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1`,
         `$defIdx = if ($defRoute) { $defRoute.InterfaceIndex } else { $null }`,
         `if ($defIdx) { Set-NetIPInterface -InterfaceIndex $defIdx -AddressFamily IPv4 -Forwarding Enabled -ErrorAction SilentlyContinue }`,
@@ -594,6 +595,16 @@ export class ElectronDvpnController {
           'firewall',
           'add',
           'rule',
+          'name=VPN3004-Provider-Subnet-In',
+          'dir=in',
+          'action=allow',
+          `remoteip=${PROVIDER_SUBNET}`,
+        ],
+        [
+          'advfirewall',
+          'firewall',
+          'add',
+          'rule',
           'name=VPN3004-Provider-Guard-SMTP',
           'dir=out',
           'action=block',
@@ -649,6 +660,7 @@ export class ElectronDvpnController {
     if (process.platform === 'win32') {
       for (const name of [
         'VPN3004-Provider-WG-In',
+        'VPN3004-Provider-Subnet-In',
         'VPN3004-Provider-Guard-SMTP',
         'VPN3004-Provider-Guard-BT-TCP',
         'VPN3004-Provider-Guard-BT-UDP',

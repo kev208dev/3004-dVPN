@@ -596,6 +596,7 @@ let tunnelOpInFlight = false;
 function normalizeWireGuardConfig(configText: string, allowLocalRelayBypass = false): string {
   const lines = configText.replace(/\r\n/g, '\n').split('\n');
   const hasMtu = lines.some((l) => /^\s*MTU\s*=/i.test(l));
+  const targetMtu = allowLocalRelayBypass ? '1280' : '1380';
   const out: string[] = [];
   let inInterface = false;
   let insertedMtu = false;
@@ -609,7 +610,7 @@ function normalizeWireGuardConfig(configText: string, allowLocalRelayBypass = fa
     }
     if (/^\[Peer\]$/i.test(trimmed)) {
       if (inInterface && !hasMtu && !insertedMtu) {
-        out.push('MTU = 1380');
+        out.push(`MTU = ${targetMtu}`);
         insertedMtu = true;
       }
       inInterface = false;
@@ -617,7 +618,7 @@ function normalizeWireGuardConfig(configText: string, allowLocalRelayBypass = fa
       continue;
     }
     if (/^\s*MTU\s*=/i.test(line)) {
-      out.push('MTU = 1380');
+      out.push(`MTU = ${targetMtu}`);
       insertedMtu = true;
       continue;
     }

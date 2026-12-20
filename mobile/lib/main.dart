@@ -221,7 +221,7 @@ class _RootShellState extends State<RootShell> {
   late ApiService _api;
 
   bool _initializing = true;
-  String _apiUrl = 'http://10.77.0.1:8000';
+  String _apiUrl = 'https://dvpn3004.tailbaa1a1.ts.net';
   String _deviceUid = '';
   String _deviceName = 'Mobile';
   UserProfile? _user;
@@ -238,7 +238,12 @@ class _RootShellState extends State<RootShell> {
 
   Future<void> _restoreSession() async {
     final prefs = await SharedPreferences.getInstance();
-    final savedUrl = prefs.getString('api_url') ?? 'http://10.77.0.1:8000';
+    final rawSavedUrl = prefs.getString('api_url');
+    final savedUrl = (rawSavedUrl == null ||
+            rawSavedUrl.isEmpty ||
+            rawSavedUrl == 'http://10.77.0.1:8000')
+        ? 'https://dvpn3004.tailbaa1a1.ts.net'
+        : rawSavedUrl;
     final savedToken = await SecureStore.readAuthToken(prefs);
     var uid = prefs.getString('device_uid');
     if (uid == null || uid.isEmpty) {

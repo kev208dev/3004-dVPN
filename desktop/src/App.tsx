@@ -158,7 +158,7 @@ function decodeOfflineUserFromToken(token: string | null | undefined): UserProfi
 export const App: React.FC = () => {
   const [booting, setBooting] = useState(true);
   const [settings, setSettings] = useState<PersistedSettings>({
-    apiUrl: 'http://10.77.0.1:8000',
+    apiUrl: 'https://dvpn3004.tailbaa1a1.ts.net',
     token: null,
     deviceUid: 'desk-local',
     deviceName: '3004-Desktop',
@@ -182,7 +182,7 @@ export const App: React.FC = () => {
     token: string;
     user: UserProfile;
   } | null>(null);
-  const [urlInput, setUrlInput] = useState('http://10.77.0.1:8000');
+  const [urlInput, setUrlInput] = useState('https://dvpn3004.tailbaa1a1.ts.net');
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
   const [bootstrapMode, setBootstrapMode] = useState(false);
   const [serverOnline, setServerOnline] = useState(false);
@@ -2559,7 +2559,7 @@ export const App: React.FC = () => {
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 8 }}>
                     <input
                       className="input mono"
-                      placeholder="http://10.77.0.1:8000 또는 https://xxxx.trycloudflare.com"
+                      placeholder="https://dvpn3004.tailbaa1a1.ts.net"
                       value={urlInput}
                       onChange={(e) => setUrlInput(e.target.value)}
                     />

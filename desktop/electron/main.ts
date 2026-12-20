@@ -303,7 +303,7 @@ function loadSettings(): PersistedSettings {
   const file = getSettingsPath();
   const defaultUid = `desk-${crypto.randomBytes(6).toString('hex')}`;
   const defaults: PersistedSettings = {
-    apiUrl: 'http://10.77.0.1:8000',
+    apiUrl: 'https://dvpn3004.tailbaa1a1.ts.net',
     token: null,
     deviceUid: defaultUid,
     deviceName: os.hostname().slice(0, 28) || '3004-Desktop',
@@ -323,6 +323,10 @@ function loadSettings(): PersistedSettings {
       merged.clientPrivateKey = decPriv.value ?? undefined;
 
       let dirty = decToken.needsMigration || decPriv.needsMigration;
+      if (!merged.token && (merged.apiUrl === 'http://10.77.0.1:8000' || merged.apiUrl === 'http://10.77.0.1:8100')) {
+        merged.apiUrl = 'https://dvpn3004.tailbaa1a1.ts.net';
+        dirty = true;
+      }
       if (!merged.clientPrivateKey || !merged.clientPublicKey) {
         const kp = generateClientX25519Keypair();
         merged.clientPrivateKey = kp.clientPrivateKey;

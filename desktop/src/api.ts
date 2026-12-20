@@ -18,7 +18,7 @@ export class ApiError extends Error {
 
 export function normalizeServerUrl(raw: string): string {
   let s = raw.trim().replace(/\/+$/, '');
-  if (!s) return 'http://10.77.0.1:8100';
+  if (!s) return 'https://dvpn3004.tailbaa1a1.ts.net';
   if (!/^https?:\/\//i.test(s)) {
     const isPrivateIp = /^(10\.|192\.168\.|127\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(s);
     s = `${isPrivateIp ? 'http' : 'https'}://${s}`;

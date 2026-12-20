@@ -10,50 +10,20 @@ import { execFile } from 'node:child_process';
 import dgram from 'node:dgram';
 import dns from 'node:dns';
 import { promisify } from 'node:util';
+import WebSocket from 'ws';
 
 const execFileAsync = promisify(execFile);
 
-const WS_OPEN = 1;
+const WS_OPEN = WebSocket.OPEN;
 const KEEPALIVE_INTERVAL_MS = 20_000;
 const RECONNECT_DELAY_MS = 3_000;
 const SESSION_IDLE_MS = 5 * 60_000;
 
-interface WsMessageEventLike {
-  data: unknown;
-}
-
-interface WsLike {
-  readyState: number;
-  binaryType: string;
-  onopen: (() => void) | null;
-  onclose: (() => void) | null;
-  onerror: ((err: unknown) => void) | null;
-  onmessage: ((ev: WsMessageEventLike) => void) | null;
-  send(data: string | Uint8Array | ArrayBuffer): void;
-  close(code?: number, reason?: string): void;
-}
-
-type WsCtorType = new (url: string) => WsLike;
-
-function getWebSocketCtor(): WsCtorType {
-  const ctor = (globalThis as unknown as { WebSocket?: WsCtorType }).WebSocket;
-  if (!ctor) {
-    throw new Error('현재 런타임에서 WebSocket 클라이언트를 사용할 수 없습니다.');
-  }
-  return ctor;
-}
-
-async function toBuffer(data: unknown): Promise<Buffer | null> {
+function toBuffer(data: WebSocket.RawData): Buffer | null {
   if (!data) return null;
   if (Buffer.isBuffer(data)) return data;
+  if (Array.isArray(data)) return Buffer.concat(data);
   if (data instanceof ArrayBuffer) return Buffer.from(data);
-  if (ArrayBuffer.isView(data)) {
-    return Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-  }
-  if (typeof (data as { arrayBuffer?: () => Promise<ArrayBuffer> }).arrayBuffer === 'function') {
-    const ab = await (data as { arrayBuffer: () => Promise<ArrayBuffer> }).arrayBuffer();
-    return Buffer.from(ab);
-  }
   return null;
 }
 
@@ -169,7 +139,7 @@ async function removeHostBypassRoutes(ips: string[]): Promise<void> {
  * sockets aimed at 127.0.0.1:<localWgPort>.
  */
 export class ProviderRelayBridge {
-  private ws: WsLike | null = null;
+  private ws: WebSocket | null = null;
   private stopped = false;
   private connected = false;
   private reconnectTimer: NodeJS.Timeout | null = null;
@@ -206,12 +176,10 @@ export class ProviderRelayBridge {
     if (this.stopped) return;
     const url = buildRelayWsUrl(this.apiBase, 'provider', this.nodeId, this.token);
     try {
-      const WsCtor = getWebSocketCtor();
-      const ws = new WsCtor(url);
-      ws.binaryType = 'arraybuffer';
+      const ws = new WebSocket(url, { handshakeTimeout: 8000, family: 4 });
       this.ws = ws;
 
-      ws.onopen = () => {
+      ws.on('open', () => {
         if (this.stopped) {
           ws.close();
           return;
@@ -227,19 +195,18 @@ export class ProviderRelayBridge {
             }
           }
         }, KEEPALIVE_INTERVAL_MS);
-      };
+      });
 
-      ws.onmessage = (ev) => {
-        if (typeof ev.data === 'string') return;
-        void toBuffer(ev.data).then((buf) => {
-          if (!buf || buf.length <= 4) return;
-          const sessionId = buf.readUInt32BE(0);
-          const payload = buf.subarray(4);
-          this.forwardToLocalWg(sessionId, payload);
-        });
-      };
+      ws.on('message', (data, isBinary) => {
+        if (!isBinary) return;
+        const buf = toBuffer(data);
+        if (!buf || buf.length <= 4) return;
+        const sessionId = buf.readUInt32BE(0);
+        const payload = buf.subarray(4);
+        this.forwardToLocalWg(sessionId, payload);
+      });
 
-      ws.onclose = () => {
+      ws.on('close', () => {
         this.setConnected(false);
         if (this.keepaliveTimer) {
           clearInterval(this.keepaliveTimer);
@@ -248,11 +215,11 @@ export class ProviderRelayBridge {
         if (!this.stopped) {
           this.scheduleReconnect();
         }
-      };
+      });
 
-      ws.onerror = () => {
-        // onclose handles reconnect
-      };
+      ws.on('error', () => {
+        // close event handles reconnect
+      });
     } catch {
       this.setConnected(false);
       if (!this.stopped) {
@@ -360,7 +327,7 @@ export class ProviderRelayBridge {
  */
 export class ConsumerRelayBridge {
   private sock: dgram.Socket | null = null;
-  private ws: WsLike | null = null;
+  private ws: WebSocket | null = null;
   private localPort = 0;
   private wgPeerPort: number | null = null;
   private stopped = false;
@@ -432,12 +399,10 @@ export class ConsumerRelayBridge {
         : null;
 
       try {
-        const WsCtor = getWebSocketCtor();
-        const ws = new WsCtor(url);
-        ws.binaryType = 'arraybuffer';
+        const ws = new WebSocket(url, { handshakeTimeout: 8000, family: 4 });
         this.ws = ws;
 
-        ws.onopen = () => {
+        ws.on('open', () => {
           if (timer) clearTimeout(timer);
           if (this.stopped) {
             ws.close();
@@ -455,17 +420,16 @@ export class ConsumerRelayBridge {
             }
           }, KEEPALIVE_INTERVAL_MS);
           done();
-        };
+        });
 
-        ws.onmessage = (ev) => {
-          if (typeof ev.data === 'string') return;
-          void toBuffer(ev.data).then((buf) => {
-            if (!buf || !this.sock || !this.wgPeerPort) return;
-            this.sock.send(buf, this.wgPeerPort, '127.0.0.1');
-          });
-        };
+        ws.on('message', (data, isBinary) => {
+          if (!isBinary) return;
+          const buf = toBuffer(data);
+          if (!buf || !this.sock || !this.wgPeerPort) return;
+          this.sock.send(buf, this.wgPeerPort, '127.0.0.1');
+        });
 
-        ws.onclose = () => {
+        ws.on('close', () => {
           if (timer) clearTimeout(timer);
           if (this.keepaliveTimer) {
             clearInterval(this.keepaliveTimer);
@@ -475,11 +439,11 @@ export class ConsumerRelayBridge {
           if (!this.stopped) {
             this.scheduleReconnect();
           }
-        };
+        });
 
-        ws.onerror = () => {
-          // onclose handles cleanup/reject
-        };
+        ws.on('error', () => {
+          // close event handles cleanup/reject
+        });
       } catch (err) {
         if (timer) clearTimeout(timer);
         done(err instanceof Error ? err : new Error(String(err)));

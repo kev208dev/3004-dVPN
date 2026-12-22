@@ -10,6 +10,21 @@ const WS_OPEN = WebSocket.OPEN;
 const KEEPALIVE_INTERVAL_MS = 20_000;
 const RECONNECT_DELAY_MS = 3_000;
 const SESSION_IDLE_MS = 5 * 60_000;
+const MAX_WS_BUFFERED_BYTES = 512 * 1024;
+
+function disableNagle(ws: WebSocket): void {
+  try {
+    const sock = (ws as unknown as { _socket?: { setNoDelay?: (noDelay: boolean) => void } })._socket;
+    sock?.setNoDelay?.(true);
+  } catch {
+    // ignore
+  }
+}
+
+function shouldDropForBackpressure(ws: WebSocket, wgPayload: Buffer): boolean {
+  // WireGuard message type 4 is transport data; preserve handshake/control packets (types 1-3).
+  return ws.bufferedAmount > MAX_WS_BUFFERED_BYTES && wgPayload.length >= 4 && wgPayload[0] === 4;
+}
 
 function toBuffer(data: WebSocket.RawData): Buffer | null {
   if (!data) return null;
@@ -169,7 +184,7 @@ export class ProviderRelayBridge {
     if (this.stopped) return;
     const url = buildRelayWsUrl(this.apiBase, 'provider', this.nodeId, this.token);
     try {
-      const ws = new WebSocket(url, { handshakeTimeout: 8000, family: 4 });
+      const ws = new WebSocket(url, { handshakeTimeout: 8000, family: 4, perMessageDeflate: false });
       this.ws = ws;
 
       ws.on('open', () => {
@@ -177,6 +192,7 @@ export class ProviderRelayBridge {
           ws.close();
           return;
         }
+        disableNagle(ws);
         this.setConnected(true);
         if (this.keepaliveTimer) clearInterval(this.keepaliveTimer);
         this.keepaliveTimer = setInterval(() => {
@@ -237,11 +253,12 @@ export class ProviderRelayBridge {
         const cur = this.sessions.get(sessionId);
         if (cur) cur.lastActive = Date.now();
         if (this.ws && this.ws.readyState === WS_OPEN) {
+          if (shouldDropForBackpressure(this.ws, msg)) return;
           const frame = Buffer.allocUnsafe(4 + msg.length);
           frame.writeUInt32BE(sessionId, 0);
           msg.copy(frame, 4);
           try {
-            this.ws.send(frame);
+            this.ws.send(frame, { binary: true, compress: false });
           } catch {
           }
         }
@@ -347,8 +364,9 @@ export class ConsumerRelayBridge {
       sock.on('message', (msg, rinfo) => {
         this.wgPeerPort = rinfo.port;
         if (this.ws && this.ws.readyState === WS_OPEN) {
+          if (shouldDropForBackpressure(this.ws, msg)) return;
           try {
-            this.ws.send(msg);
+            this.ws.send(msg, { binary: true, compress: false });
           } catch {
           }
         }
@@ -390,6 +408,7 @@ export class ConsumerRelayBridge {
         const wsOpts: WebSocket.ClientOptions = {
           handshakeTimeout: 8000,
           family: 4,
+          perMessageDeflate: false,
           ...(pinnedIp
             ? {
                 lookup: (_hostname: string, options: unknown, callback: unknown) => {
@@ -415,6 +434,7 @@ export class ConsumerRelayBridge {
             done();
             return;
           }
+          disableNagle(ws);
           if (this.keepaliveTimer) clearInterval(this.keepaliveTimer);
           this.keepaliveTimer = setInterval(() => {
             if (this.ws && this.ws.readyState === WS_OPEN) {

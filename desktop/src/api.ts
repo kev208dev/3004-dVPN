@@ -322,6 +322,29 @@ export const apiClient = {
       token
     ),
 
+  updateUserPoints: (
+    baseUrl: string,
+    token: string,
+    userId: number,
+    mode: 'set' | 'adjust',
+    amount: number,
+    reason = ''
+  ) =>
+    requestJson<{
+      id: number;
+      username: string;
+      old_points: number;
+      points: number;
+      delta: number;
+      mode: 'set' | 'adjust';
+      reason: string;
+    }>(
+      baseUrl,
+      `/api/v1/admin/users/${userId}/points`,
+      { method: 'POST', body: JSON.stringify({ mode, amount, reason }) },
+      token
+    ),
+
   listNodes: (baseUrl: string, token: string) =>
     requestJson<VpnNode[]>(baseUrl, '/api/v1/nodes', {}, token),
 

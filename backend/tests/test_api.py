@@ -507,6 +507,70 @@ class TestControlPlaneAPI(unittest.TestCase):
             after_ids = [n["id"] for n in client.get("/api/v1/nodes", headers=prov_hdr).json()]
             self.assertNotIn("p2p-home-a", after_ids)
 
+    def test_admin_update_user_points_set_adjust_and_audit(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            wg_conf = root / "wg0.conf"
+            wg_conf.write_text("[Interface]\nAddress = 10.77.0.1/24\nListenPort = 51820\nPrivateKey = K\n", encoding="utf-8")
+            app = create_app(data_dir=root / "data", wg_conf_path=wg_conf)
+            client = TestClient(app)
+
+            boot = client.post("/api/v1/auth/bootstrap", json={"username": "admin1", "password": "StrongPass123"})
+            admin_hdr = {"Authorization": f"Bearer {boot.json()['access_token']}"}
+            inv = client.post("/api/v1/admin/invites", headers=admin_hdr, json={"memo": "member", "max_uses": 1})
+            reg = client.post(
+                "/api/v1/auth/register",
+                json={"username": "member1", "password": "StrongPass123", "invite_code": inv.json()["code"]},
+            )
+            member_id = reg.json()["user"]["id"]
+            member_hdr = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+            # Non-admin must be rejected
+            denied = client.post(
+                f"/api/v1/admin/users/{member_id}/points",
+                headers=member_hdr,
+                json={"mode": "set", "amount": 5000},
+            )
+            self.assertEqual(denied.status_code, 403)
+
+            # Set mode: 1000 -> 250
+            res_set = client.post(
+                f"/api/v1/admin/users/{member_id}/points",
+                headers=admin_hdr,
+                json={"mode": "set", "amount": 250, "reason": "시연 테스트"},
+            )
+            self.assertEqual(res_set.status_code, 200)
+            body_set = res_set.json()
+            self.assertEqual(body_set["old_points"], 1000.0)
+            self.assertEqual(body_set["points"], 250.0)
+            self.assertEqual(body_set["delta"], -750.0)
+            self.assertEqual(body_set["reason"], "admin:admin1:시연 테스트")
+
+            # Adjust mode (+): 250 -> 400.5
+            res_add = client.post(
+                f"/api/v1/admin/users/{member_id}/points",
+                headers=admin_hdr,
+                json={"mode": "adjust", "amount": 150.5, "reason": "보너스"},
+            )
+            self.assertEqual(res_add.status_code, 200)
+            self.assertEqual(res_add.json()["points"], 400.5)
+            self.assertEqual(res_add.json()["delta"], 150.5)
+
+            # Negative final balance must be blocked
+            res_neg = client.post(
+                f"/api/v1/admin/users/{member_id}/points",
+                headers=admin_hdr,
+                json={"mode": "adjust", "amount": -500},
+            )
+            self.assertEqual(res_neg.status_code, 400)
+
+            # Ledger records both admin operations for the member
+            summary = client.get("/api/v1/points/me", headers=member_hdr).json()
+            self.assertEqual(summary["points"], 400.5)
+            reasons = [entry["reason"] for entry in summary["ledger"]]
+            self.assertIn("admin:admin1:시연 테스트", reasons)
+            self.assertIn("admin:admin1:보너스", reasons)
+
 
 if __name__ == "__main__":
     unittest.main()

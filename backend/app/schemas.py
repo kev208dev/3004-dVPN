@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import ipaddress
+import math
 import re
 from typing import Literal
 from pydantic import BaseModel, Field, field_validator
@@ -95,6 +96,26 @@ class DeleteAccountRequest(BaseModel):
 
 class UpdateUserRoleRequest(BaseModel):
     role: Literal["admin", "member"]
+
+class UpdateUserPointsRequest(BaseModel):
+    mode: Literal["set", "adjust"] = "set"
+    amount: float = Field(..., ge=-1_000_000_000, le=1_000_000_000)
+    reason: str = Field(default="", max_length=120)
+
+    @field_validator("amount")
+    @classmethod
+    def _check_amount(cls, v: float) -> float:
+        if not math.isfinite(v):
+            raise ValueError("유효한 포인트 숫자를 입력해 주세요.")
+        return round(float(v), 4)
+
+    @field_validator("reason")
+    @classmethod
+    def _check_reason(cls, v: str) -> str:
+        cleaned = v.strip()
+        if _CONTROL_CHAR_RE.search(cleaned):
+            raise ValueError("사유에 줄바꿈이나 제어 문자를 포함할 수 없습니다.")
+        return cleaned
 
 class UserOut(BaseModel):
     id: int

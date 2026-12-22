@@ -43,6 +43,7 @@ from .schemas import (
     PointLedgerItem,
     PointsSummaryResponse,
     RegisterRequest,
+    UpdateUserPointsRequest,
     UpdateUserRoleRequest,
     UserOut,
 )
@@ -1154,6 +1155,47 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="사용자를 찾을 수 없습니다.")
             c.execute("UPDATE users SET role = ? WHERE id = ?", (req.role, user_id))
         return {"id": user_id, "username": row["username"], "role": req.role}
+
+    @app.post("/api/v1/admin/users/{user_id}/points")
+    def admin_update_user_points(
+        user_id: int,
+        req: UpdateUserPointsRequest,
+        admin: dict[str, Any] = Depends(require_admin),
+    ) -> dict[str, Any]:
+        with db.conn() as c:
+            row = c.execute("SELECT id, username, points FROM users WHERE id = ?", (user_id,)).fetchone()
+            if not row:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="사용자를 찾을 수 없습니다.")
+            old_points = round(float(row["points"]), 4)
+            new_points = round(req.amount, 4) if req.mode == "set" else round(old_points + req.amount, 4)
+            if new_points < 0.0:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="포인트는 0 미만으로 설정할 수 없습니다.",
+                )
+            delta = round(new_points - old_points, 4)
+            reason_note = f"admin:{admin['username']}:{req.reason}" if req.reason else f"admin:{admin['username']}:adjust"
+            now = utc_now_iso()
+            c.execute("UPDATE users SET points = ? WHERE id = ?", (new_points, user_id))
+            consumer_uid = user_id if delta < 0 else None
+            provider_uid = user_id if delta >= 0 else None
+            c.execute(
+                """
+                INSERT INTO point_ledger (
+                    consumer_user_id, provider_user_id, bytes_delta, points_delta, reason, is_self_dealing, created_at
+                ) VALUES (?, ?, 0, ?, ?, 0, ?)
+                """,
+                (consumer_uid, provider_uid, delta, reason_note, now),
+            )
+        return {
+            "id": user_id,
+            "username": row["username"],
+            "old_points": old_points,
+            "points": new_points,
+            "delta": delta,
+            "mode": req.mode,
+            "reason": reason_note,
+        }
 
     @app.post("/api/v1/admin/invites")
     def admin_create_invite(

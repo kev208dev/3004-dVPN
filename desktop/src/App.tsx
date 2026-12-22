@@ -256,6 +256,11 @@ export const App: React.FC = () => {
   const [pointsSummary, setPointsSummary] = useState<PointsSummary | null>(null);
   const [pointsModalOpen, setPointsModalOpen] = useState(false);
   const [pointsLoading, setPointsLoading] = useState(false);
+  const [pointsEditTarget, setPointsEditTarget] = useState<UserProfile | null>(null);
+  const [pointsEditMode, setPointsEditMode] = useState<'set' | 'adjust'>('set');
+  const [pointsEditAmount, setPointsEditAmount] = useState('');
+  const [pointsEditReason, setPointsEditReason] = useState('');
+  const [pointsEditSaving, setPointsEditSaving] = useState(false);
   const [homeRole, setHomeRole] = useState<'consumer' | 'provider'>('consumer');
   const [providerEndpointInput, setProviderEndpointInput] = useState('');
   const [showAdvancedEndpoint, setShowAdvancedEndpoint] = useState(false);
@@ -2692,10 +2697,10 @@ export const App: React.FC = () => {
 
                 <SpotlightCard className="panel-card" spotlightColor={spotlightAccent}>
                   <div className="section-title">
-                    <ShinyText text="관리자 권한 지정" speed={5} />
+                    <ShinyText text="계정 · 권한 · 포인트 관리" speed={5} />
                   </div>
                   <div className="section-desc">
-                    관리 콘솔은 아래에서 Administrator로 지정된 계정에만 표시됩니다.
+                    관리 콘솔은 아래에서 Administrator로 지정된 계정에만 표시되며, 계정별 포인트를 직접 설정하거나 증감할 수 있습니다.
                   </div>
                   <div className="table-scroll">
                     <table className="data-table">
@@ -2703,7 +2708,8 @@ export const App: React.FC = () => {
                         <tr>
                           <th>계정 ID</th>
                           <th>권한</th>
-                          <th style={{ textAlign: 'right' }}>변경</th>
+                          <th style={{ textAlign: 'right' }}>보유 포인트</th>
+                          <th style={{ textAlign: 'right' }}>관리</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -2727,44 +2733,69 @@ export const App: React.FC = () => {
                                   {u.role === 'admin' ? 'Administrator' : 'Member'}
                                 </span>
                               </td>
+                              <td
+                                className="cell-nowrap mono"
+                                style={{ textAlign: 'right', color: '#e9d5ff', fontWeight: 600 }}
+                              >
+                                {(u.points ?? 0).toLocaleString('ko-KR', {
+                                  minimumFractionDigits: 0,
+                                  maximumFractionDigits: 2,
+                                })}{' '}
+                                P
+                              </td>
                               <td className="cell-nowrap" style={{ textAlign: 'right' }}>
-                                <button
-                                  type="button"
-                                  className="btn-subtle"
-                                  disabled={isSelf || busyUserId === u.id}
-                                  style={{ padding: '4px 10px', fontSize: 11.5 }}
-                                  onClick={async () => {
-                                    if (!settings.token) return;
-                                    const nextRole = u.role === 'admin' ? 'member' : 'admin';
-                                    setBusyUserId(u.id);
-                                    try {
-                                      await apiClient.updateUserRole(
-                                        settings.apiUrl,
-                                        settings.token,
-                                        u.id,
-                                        nextRole
-                                      );
-                                      await loadAdminOverview(false);
-                                      showToast(
-                                        `${u.username} 권한을 ${
-                                          nextRole === 'admin' ? '관리자' : '일반 사용자'
-                                        }로 변경했습니다.`
-                                      );
-                                    } catch (err) {
-                                      showToast(err instanceof Error ? err.message : String(err));
-                                    } finally {
-                                      setBusyUserId(null);
-                                    }
-                                  }}
-                                >
-                                  {isSelf
-                                    ? '유지'
-                                    : busyUserId === u.id
-                                    ? '...'
-                                    : u.role === 'admin'
-                                    ? '일반 전환'
-                                    : '관리자 지정'}
-                                </button>
+                                <div style={{ display: 'inline-flex', gap: 6, justifyContent: 'flex-end' }}>
+                                  <button
+                                    type="button"
+                                    className="btn-subtle"
+                                    style={{ padding: '4px 10px', fontSize: 11.5 }}
+                                    onClick={() => {
+                                      setPointsEditTarget(u);
+                                      setPointsEditMode('set');
+                                      setPointsEditAmount(String(u.points ?? 0));
+                                      setPointsEditReason('');
+                                    }}
+                                  >
+                                    포인트 수정
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn-subtle"
+                                    disabled={isSelf || busyUserId === u.id}
+                                    style={{ padding: '4px 10px', fontSize: 11.5 }}
+                                    onClick={async () => {
+                                      if (!settings.token) return;
+                                      const nextRole = u.role === 'admin' ? 'member' : 'admin';
+                                      setBusyUserId(u.id);
+                                      try {
+                                        await apiClient.updateUserRole(
+                                          settings.apiUrl,
+                                          settings.token,
+                                          u.id,
+                                          nextRole
+                                        );
+                                        await loadAdminOverview(false);
+                                        showToast(
+                                          `${u.username} 권한을 ${
+                                            nextRole === 'admin' ? '관리자' : '일반 사용자'
+                                          }로 변경했습니다.`
+                                        );
+                                      } catch (err) {
+                                        showToast(err instanceof Error ? err.message : String(err));
+                                      } finally {
+                                        setBusyUserId(null);
+                                      }
+                                    }}
+                                  >
+                                    {isSelf
+                                      ? '유지'
+                                      : busyUserId === u.id
+                                      ? '...'
+                                      : u.role === 'admin'
+                                      ? '일반 전환'
+                                      : '관리자 지정'}
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           );
@@ -3352,6 +3383,198 @@ export const App: React.FC = () => {
           </SpotlightCard>
         </div>
       )}
+
+      {pointsEditTarget && (() => {
+        const curPts = pointsEditTarget.points ?? 0;
+        const parsedVal = Number(pointsEditAmount);
+        const validNum = pointsEditAmount.trim() !== '' && Number.isFinite(parsedVal);
+        const previewPts = validNum
+          ? Math.round((pointsEditMode === 'set' ? parsedVal : curPts + parsedVal) * 10000) / 10000
+          : null;
+        const invalidNegative = previewPts !== null && previewPts < 0;
+        const presets =
+          pointsEditMode === 'set'
+            ? [
+                { label: '0 P', val: 0 },
+                { label: '100 P', val: 100 },
+                { label: '1,000 P', val: 1000 },
+                { label: '5,000 P', val: 5000 },
+              ]
+            : [
+                { label: '-500 P', val: -500 },
+                { label: '-100 P', val: -100 },
+                { label: '+100 P', val: 100 },
+                { label: '+1,000 P', val: 1000 },
+              ];
+
+        const handleSavePoints = async () => {
+          if (!settings.token || !validNum || invalidNegative || pointsEditSaving) return;
+          setPointsEditSaving(true);
+          try {
+            const res = await apiClient.updateUserPoints(
+              settings.apiUrl,
+              settings.token,
+              pointsEditTarget.id,
+              pointsEditMode,
+              parsedVal,
+              pointsEditReason.trim()
+            );
+            await loadAdminOverview(false);
+            if (user && res.id === user.id) {
+              setUser((prev) => (prev ? { ...prev, points: res.points } : prev));
+              void refreshPoints(settings.apiUrl, settings.token, true);
+            }
+            const sign = res.delta >= 0 ? '+' : '';
+            showToast(
+              `${res.username} 포인트가 ${res.points.toLocaleString('ko-KR', {
+                maximumFractionDigits: 2,
+              })} P (${sign}${res.delta.toLocaleString('ko-KR', {
+                maximumFractionDigits: 2,
+              })} P)로 변경되었습니다.`
+            );
+            setPointsEditTarget(null);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : String(err));
+          } finally {
+            setPointsEditSaving(false);
+          }
+        };
+
+        return (
+          <div
+            className="modal-backdrop"
+            onClick={() => !pointsEditSaving && setPointsEditTarget(null)}
+          >
+            <SpotlightCard
+              className="modal-card points-modal"
+              spotlightColor={spotlightAccent}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div style={{ marginBottom: 14 }}>
+                <div style={{ fontSize: 15.5, fontWeight: 700 }}>
+                  포인트 수정 · {pointsEditTarget.username}
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
+                  현재 잔액:{' '}
+                  <span className="mono" style={{ color: '#e9d5ff', fontWeight: 600 }}>
+                    {curPts.toLocaleString('ko-KR', { maximumFractionDigits: 2 })} P
+                  </span>
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 12 }}>
+                <button
+                  type="button"
+                  className={pointsEditMode === 'set' ? 'btn-primary' : 'btn-subtle'}
+                  style={{ padding: '8px 10px', fontSize: 12 }}
+                  onClick={() => {
+                    setPointsEditMode('set');
+                    setPointsEditAmount(String(curPts));
+                  }}
+                >
+                  직접 설정 (Set)
+                </button>
+                <button
+                  type="button"
+                  className={pointsEditMode === 'adjust' ? 'btn-primary' : 'btn-subtle'}
+                  style={{ padding: '8px 10px', fontSize: 12 }}
+                  onClick={() => {
+                    setPointsEditMode('adjust');
+                    setPointsEditAmount('100');
+                  }}
+                >
+                  지급 · 차감 (Adjust)
+                </button>
+              </div>
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
+                {presets.map((p) => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    className="btn-subtle mono"
+                    style={{ padding: '4px 10px', fontSize: 11.5 }}
+                    onClick={() => setPointsEditAmount(String(p.val))}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginBottom: 4 }}>
+                    {pointsEditMode === 'set' ? '설정할 최종 포인트 (P)' : '증감할 포인트 (양수=지급, 음수=차감)'}
+                  </div>
+                  <input
+                    className="input mono"
+                    type="number"
+                    step="any"
+                    value={pointsEditAmount}
+                    onChange={(e) => setPointsEditAmount(e.target.value)}
+                    placeholder={pointsEditMode === 'set' ? '예: 1000' : '예: 500 또는 -100'}
+                  />
+                </div>
+
+                <div>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginBottom: 4 }}>
+                    사유 (선택 · 원장에 기록됨)
+                  </div>
+                  <input
+                    className="input"
+                    type="text"
+                    maxLength={120}
+                    value={pointsEditReason}
+                    onChange={(e) => setPointsEditReason(e.target.value)}
+                    placeholder="예: 이벤트 지급, 시연 테스트, 오정산 복구"
+                  />
+                </div>
+
+                <div
+                  className="points-balance-box"
+                  style={{ padding: '10px 12px', marginBottom: 0 }}
+                >
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>변경 후 예상 잔액</div>
+                  <div
+                    className="mono"
+                    style={{
+                      fontSize: 18,
+                      fontWeight: 700,
+                      marginTop: 2,
+                      color: invalidNegative ? '#f87171' : '#4ade80',
+                    }}
+                  >
+                    {previewPts === null
+                      ? '-'
+                      : invalidNegative
+                      ? `${previewPts.toLocaleString('ko-KR', { maximumFractionDigits: 2 })} P (0 미만 불가)`
+                      : `${previewPts.toLocaleString('ko-KR', { maximumFractionDigits: 2 })} P`}
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+                <button
+                  type="button"
+                  className="btn-subtle"
+                  disabled={pointsEditSaving}
+                  onClick={() => setPointsEditTarget(null)}
+                >
+                  취소
+                </button>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={!validNum || invalidNegative || pointsEditSaving}
+                  onClick={() => void handleSavePoints()}
+                >
+                  {pointsEditSaving ? '저장 중...' : '적용'}
+                </button>
+              </div>
+            </SpotlightCard>
+          </div>
+        );
+      })()}
 
       {toast && <div className="toast">{toast}</div>}
     </div>

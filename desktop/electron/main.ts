@@ -18,7 +18,13 @@ import { execFile, spawn, ChildProcess } from 'child_process';
 import { promisify } from 'util';
 import { autoUpdater } from 'electron-updater';
 import { ElectronDvpnController, ProviderStartPayload } from './dvpn';
-import { captureRelayBypassInfo, ConsumerRelayBridge, RelayBypassInfo } from './relay';
+import {
+  captureRelayBypassInfo,
+  ConsumerHolePunchBridge,
+  ConsumerRelayBridge,
+  ConsumerTransportBridge,
+  RelayBypassInfo,
+} from './relay';
 
 const execFileAsync = promisify(execFile);
 
@@ -1338,7 +1344,7 @@ async function runWindowsWireGuardElevated(args: string[], autoInstall = false):
   }
 }
 
-let activeConsumerRelay: ConsumerRelayBridge | null = null;
+let activeConsumerRelay: ConsumerTransportBridge | null = null;
 let relayFallbackGeneration = 0;
 
 interface TunnelRelayOptions {
@@ -1383,45 +1389,98 @@ async function switchTunnelEndpointToLocalRelay(peerPublicKey: string, localPort
   throw new Error('이 플랫폼에서는 자동 릴레이 엔드포인트 전환이 아직 지원되지 않습니다.');
 }
 
+async function waitForTunnelRx(gen: number, checks: number, intervalMs = 500): Promise<boolean> {
+  for (let i = 0; i < checks; i++) {
+    await new Promise((r) => setTimeout(r, intervalMs));
+    if (gen !== relayFallbackGeneration || !state.connected) return false;
+    const sample = await sampleTransferBytes();
+    if (sample && sample.alive && sample.rx > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function runP2PRelayFallbackWatch(
   gen: number,
   relayOpts: Required<Pick<TunnelRelayOptions, 'nodeId' | 'apiUrl' | 'token'>>,
   peerPublicKey: string,
   bypassInfo: RelayBypassInfo | null
 ): Promise<void> {
-  for (let i = 0; i < 9; i++) {
-    await new Promise((r) => setTimeout(r, 500));
-    if (gen !== relayFallbackGeneration || !state.connected) return;
-    const sample = await sampleTransferBytes();
-    if (sample && sample.alive && sample.rx > 0) {
-      return; // Direct P2P succeeded!
-    }
+  // Stage 1: Direct P2P (UPnP / direct WireGuard endpoint)
+  if (await waitForTunnelRx(gen, 9, 500)) {
+    return;
   }
   if (gen !== relayFallbackGeneration || !state.connected) return;
 
-  state.statusMessage = '직접 P2P 차단 감지 - 안전 릴레이 우회로 자동 전환 중...';
+  // Stage 2: UDP Hole Punching (STUN + Raspberry Pi signaling)
+  state.statusMessage = '직접 P2P 차단 감지 - UDP 홀펀칭(STUN) 시도 중...';
   broadcastState();
 
-  const bridge = new ConsumerRelayBridge(relayOpts.apiUrl, relayOpts.token, relayOpts.nodeId, bypassInfo);
+  const punchBridge = new ConsumerHolePunchBridge(
+    relayOpts.apiUrl,
+    relayOpts.token,
+    relayOpts.nodeId,
+    bypassInfo
+  );
   try {
-    const localPort = await bridge.start();
+    const punchLocalPort = await punchBridge.start();
     if (gen !== relayFallbackGeneration || !state.connected) {
-      await bridge.stop();
+      await punchBridge.stop().catch(() => undefined);
       return;
     }
-    activeConsumerRelay = bridge;
+    activeConsumerRelay = punchBridge;
+    await switchTunnelEndpointToLocalRelay(peerPublicKey, punchLocalPort);
+    if (gen !== relayFallbackGeneration || !state.connected) {
+      await stopConsumerRelay();
+      return;
+    }
+    if (await waitForTunnelRx(gen, 6, 500)) {
+      state.statusMessage = 'UDP 홀펀칭 직통 P2P 연결됨 (이중 NAT 통과)';
+      broadcastState();
+      return;
+    }
+    // Punched socket opened but WireGuard handshake did not complete; clean up and fall through
+    if (activeConsumerRelay === punchBridge) {
+      activeConsumerRelay = null;
+    }
+    await punchBridge.stop().catch(() => undefined);
+  } catch {
+    if (activeConsumerRelay === punchBridge) {
+      activeConsumerRelay = null;
+    }
+    await punchBridge.stop().catch(() => undefined);
+  }
+
+  if (gen !== relayFallbackGeneration || !state.connected) return;
+
+  // Future Stage 2.5 slot: Cloud UDP Relay (e.g., Seoul Oracle Cloud Go UDP relay)
+  // Plug a ConsumerTransportBridge with kind = 'cloud-udp-relay' here once deployed.
+
+  // Stage 3: WebSocket Relay (ultimate fallback for Symmetric NAT / UDP-blocked networks)
+  state.statusMessage = 'UDP 홀펀칭 실패 - WebSocket 릴레이 우회로 전환 중...';
+  broadcastState();
+
+  const wsBridge = new ConsumerRelayBridge(relayOpts.apiUrl, relayOpts.token, relayOpts.nodeId, bypassInfo);
+  try {
+    const localPort = await wsBridge.start();
+    if (gen !== relayFallbackGeneration || !state.connected) {
+      await wsBridge.stop();
+      return;
+    }
+    activeConsumerRelay = wsBridge;
     await switchTunnelEndpointToLocalRelay(peerPublicKey, localPort);
     if (gen !== relayFallbackGeneration || !state.connected) {
       await stopConsumerRelay();
       return;
     }
-    state.statusMessage = '릴레이 우회 연결됨 (이중 NAT 자동 통과)';
+    state.statusMessage = 'WebSocket 릴레이 우회 연결됨 (방화벽 자동 통과)';
     broadcastState();
   } catch (err) {
-    await bridge.stop().catch(() => undefined);
+    await wsBridge.stop().catch(() => undefined);
     if (gen === relayFallbackGeneration && state.connected) {
       const msg = err instanceof Error ? err.message : String(err);
-      state.statusMessage = `직접 P2P 및 릴레이 우회 실패: ${msg}`;
+      state.statusMessage = `직접 P2P · 홀펀칭 · 릴레이 우회 실패: ${msg}`;
       broadcastState();
     }
   }

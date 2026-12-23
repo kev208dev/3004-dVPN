@@ -1369,8 +1369,12 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
                 data = msg.get("bytes")
                 if data:
                     await relay_hub.forward_to_consumer(node_id, data)
-                elif msg.get("text") == "ping":
-                    await ws.send_text("pong")
+                else:
+                    text = msg.get("text")
+                    if text == "ping":
+                        await ws.send_text("pong")
+                    elif text and text.startswith("{"):
+                        await relay_hub.forward_signal_to_consumer(node_id, text)
         except WebSocketDisconnect:
             pass
         except Exception:
@@ -1410,8 +1414,12 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
                 data = msg.get("bytes")
                 if data:
                     await relay_hub.forward_to_provider(node_id, session_id, data)
-                elif msg.get("text") == "ping":
-                    await ws.send_text("pong")
+                else:
+                    text = msg.get("text")
+                    if text == "ping":
+                        await ws.send_text("pong")
+                    elif text and text.startswith("{"):
+                        await relay_hub.forward_signal_to_provider(node_id, session_id, text)
         except WebSocketDisconnect:
             pass
         except Exception:

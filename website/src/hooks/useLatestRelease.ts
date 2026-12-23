@@ -21,7 +21,7 @@ export interface ReleaseInfo {
   loading: boolean;
 }
 
-const REPO = 'kev208dev/3004-VPN';
+const REPO = 'kev208dev/3004-dVPN';
 const BASE_DOWNLOAD = `https://github.com/${REPO}/releases/latest/download`;
 
 const DEFAULT_DOWNLOADS: Record<'windows' | 'macos' | 'android', PlatformDownload> = {
@@ -78,7 +78,7 @@ export function formatReleaseDate(iso: string | null): string | null {
 
 export function useLatestRelease(): ReleaseInfo {
   const [info, setInfo] = useState<ReleaseInfo>({
-    version: 'v1.5.9',
+    version: 'v2.3.7',
     publishedAt: null,
     releasePageUrl: `https://github.com/${REPO}/releases/latest`,
     downloads: DEFAULT_DOWNLOADS,
@@ -132,7 +132,7 @@ export function useLatestRelease(): ReleaseInfo {
             ? rawTag.startsWith('v')
               ? rawTag
               : `v${rawTag}`
-            : 'v1.5.9';
+            : 'v2.3.7';
 
         setInfo({
           version,

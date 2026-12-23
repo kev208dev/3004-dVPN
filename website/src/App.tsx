@@ -30,7 +30,7 @@ import {
 
 type SectionId = 'overview' | 'download' | 'architecture' | 'features';
 
-const REPO_URL = 'https://github.com/kev208dev/3004-VPN';
+const REPO_URL = 'https://github.com/kev208dev/3004-dVPN';
 const ACTIONS_URL = `${REPO_URL}/actions`;
 
 const SCREENSHOTS = [

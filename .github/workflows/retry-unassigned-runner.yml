@@ -1,0 +1,35 @@
+name: Retry Builds Without a Runner
+
+# GitHub cancels a job when no hosted runner picks it up in time (mostly macOS arm64).
+# Re-run only in that case; real build failures are not retried.
+on:
+  workflow_run:
+    workflows: ["Build & Test 3004-VPN (Backend, Windows, macOS, Android)"]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  retry:
+    runs-on: ubuntu-latest
+    if: ${{ github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 4 }}
+    steps:
+      - name: Re-run failed jobs if a runner was never assigned
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          JOB_IDS="$(gh api "repos/${GH_REPO}/actions/runs/${RUN_ID}/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "cancelled" or .conclusion == "failure") | .id')"
+          for id in ${JOB_IDS}; do
+            MESSAGES="$(gh api "repos/${GH_REPO}/check-runs/${id}/annotations" --jq '.[].message')"
+            if grep -q "not acquired by Runner" <<<"${MESSAGES}"; then
+              echo "Job ${id} never got a runner; re-running failed jobs."
+              gh run rerun "${RUN_ID}" --failed
+              exit 0
+            fi
+          done
+          echo "No runner assignment failure found; not retrying."

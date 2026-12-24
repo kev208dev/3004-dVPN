@@ -46,9 +46,18 @@ from .schemas import (
     UpdateUserPointsRequest,
     UpdateUserRoleRequest,
     UserOut,
+    validate_dns_list,
+    validate_endpoint,
+    validate_ipv4_address,
+    validate_ipv4_subnet,
 )
 from .relay import RelayHub
 from .wireguard_driver import LocalWireGuardDriver, RemoteNodeAgentClient
+
+P2P_NODE_TYPES = ("p2p_provider", "mysterium_p2p")
+
+def _single_line(value: str) -> str:
+    return " ".join("".join(ch if ch.isprintable() else " " for ch in value).split())
 
 def _default_data_dir() -> Path:
     env_dir = os.environ.get("VPN3004_DATA_DIR")
@@ -147,6 +156,11 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
             points=round(float(row["points"]), 4),
             created_at=row["created_at"],
         )
+
+    def _require_node_owner(row: Any, caller: dict[str, Any], detail: str) -> None:
+        # Nodes without an owner (local, agent, orphaned) are managed by admins only.
+        if caller["role"] != "admin" and row["provider_user_id"] != caller["id"]:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
     def _evaluate_node_health(row: Any, now_ts: float) -> tuple[bool, str | None, int | None]:
         node_type = row["node_type"] if "node_type" in row.keys() else "wireguard"
@@ -389,6 +403,12 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
                     pass
 
             c.execute("UPDATE invites SET created_by = NULL WHERE created_by = ?", (user["id"],))
+            # Remove the user's P2P nodes so they are not left behind without an owner.
+            c.execute(
+                "DELETE FROM nodes WHERE provider_user_id = ? AND is_local = 0 "
+                "AND node_type IN ('p2p_provider', 'mysterium_p2p')",
+                (user["id"],),
+            )
             c.execute("DELETE FROM users WHERE id = ?", (user["id"],))
 
         return {"deleted": True, "username": user["username"]}
@@ -628,6 +648,29 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
                     self_dealing_blocked=True,
                 )
 
+            # Only charge consumers who have a device on a node this provider owns.
+            billable = c.execute(
+                """
+                SELECT 1
+                FROM devices d
+                JOIN nodes n ON n.id = d.node_id
+                WHERE n.id = ? AND n.provider_user_id = ?
+                  AND n.node_type IN ('p2p_provider', 'mysterium_p2p')
+                  AND d.user_id = ? AND d.enabled = 1
+                """,
+                (req.node_id, provider_id, consumer_id),
+            ).fetchone()
+            if not billable:
+                return BillingSettleResponse(
+                    action="STOP",
+                    reason="consumer_not_connected",
+                    bytes_settled=0,
+                    points_transferred=0.0,
+                    consumer_points=0.0,
+                    provider_points=provider_pts,
+                    self_dealing_blocked=False,
+                )
+
             if consumer_pts <= 0.0 or (points_cost > 0.0 and consumer_pts < points_cost):
                 partial = round(max(0.0, consumer_pts), 4)
                 if partial > 0.0:
@@ -692,10 +735,11 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
         with db.conn() as c:
             existing = c.execute("SELECT * FROM nodes WHERE id = ?", (req.node_id,)).fetchone()
             if existing:
-                if existing["provider_user_id"] not in (None, caller["id"]) and caller["role"] != "admin":
+                _require_node_owner(existing, caller, "다른 사용자의 노드에 하트비트를 보고할 수 없습니다.")
+                if existing["is_local"] or existing["node_type"] not in P2P_NODE_TYPES:
                     raise HTTPException(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        detail="다른 사용자의 노드에 하트비트를 보고할 수 없습니다.",
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="P2P 노드가 아닌 서버 노드의 ID는 사용할 수 없습니다.",
                     )
                 c.execute(
                     """
@@ -803,11 +847,7 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
             existing = c.execute("SELECT * FROM nodes WHERE id = ?", (node_id,)).fetchone()
             if not existing:
                 return {"node_id": node_id, "offline": True}
-            if existing["provider_user_id"] not in (None, caller["id"]) and caller["role"] != "admin":
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="다른 사용자의 노드를 오프라인으로 변경할 수 없습니다.",
-                )
+            _require_node_owner(existing, caller, "다른 사용자의 노드를 오프라인으로 변경할 수 없습니다.")
             c.execute("UPDATE nodes SET enabled = 0, last_heartbeat_at = 0 WHERE id = ?", (node_id,))
         return {"node_id": node_id, "offline": True}
 
@@ -860,6 +900,21 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
             node = c.execute("SELECT * FROM nodes WHERE id = ? AND enabled = 1", (req.node_id,)).fetchone()
             if not node:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="선택한 VPN 노드를 찾을 수 없습니다.")
+
+            # Rows stored before input validation existed may still be unsafe to put in a config.
+            node = dict(node)
+            try:
+                node["endpoint"] = validate_endpoint(node["endpoint"])
+                node["subnet"] = validate_ipv4_subnet(node["subnet"])
+                node["server_ip"] = validate_ipv4_address(node["server_ip"])
+                node["dns"] = validate_dns_list(node["dns"])
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="이 노드의 접속 정보가 올바르지 않아 연결할 수 없습니다.",
+                ) from exc
+            node["name"] = _single_line(node["name"])
+            node["region"] = _single_line(node["region"])
 
             existing = c.execute(
                 "SELECT * FROM devices WHERE user_id = ? AND node_id = ? AND device_uid = ?",
@@ -1355,7 +1410,7 @@ def create_app(data_dir: Path | None = None, wg_conf_path: Path | None = None) -
             return
         with db.conn() as c:
             node = c.execute("SELECT * FROM nodes WHERE id = ?", (node_id,)).fetchone()
-            if node and node["provider_user_id"] not in (None, user["id"]) and user["role"] != "admin":
+            if node and node["provider_user_id"] != user["id"] and user["role"] != "admin":
                 await ws.close(code=4403, reason="Forbidden")
                 return
 

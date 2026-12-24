@@ -9,7 +9,8 @@ from pydantic import BaseModel, Field, field_validator
 
 from .auth import PASSWORD_MIN_LENGTH, validate_password_strength
 
-_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f\x85\u2028\u2029]")
+_ENDPOINT_RE = re.compile(r"(?:[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\]):([0-9]{1,5})")
 _USERNAME_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
 _WG_KEY_RE = re.compile(r"^[A-Za-z0-9+/]{43}=$")
 
@@ -28,6 +29,31 @@ def _validate_single_line_text(value: str, field_label: str) -> str:
     if _CONTROL_CHAR_RE.search(cleaned):
         raise ValueError(f"{field_label}에 줄바꿈이나 제어 문자를 포함할 수 없습니다.")
     return cleaned
+
+def validate_endpoint(value: str) -> str:
+    cleaned = value.strip()
+    match = _ENDPOINT_RE.fullmatch(cleaned)
+    if not match or int(match.group(1)) > 65535:
+        raise ValueError("접속 주소는 '호스트:포트' 형식이어야 합니다.")
+    return cleaned
+
+def validate_ipv4_address(value: str) -> str:
+    try:
+        return str(ipaddress.IPv4Address(value.strip()))
+    except ValueError as exc:
+        raise ValueError("유효하지 않은 IPv4 주소입니다.") from exc
+
+def validate_ipv4_subnet(value: str) -> str:
+    try:
+        return str(ipaddress.IPv4Network(value.strip(), strict=False))
+    except ValueError as exc:
+        raise ValueError("유효하지 않은 IPv4 서브넷입니다.") from exc
+
+def validate_dns_list(value: str) -> str:
+    try:
+        return ", ".join(str(ipaddress.ip_address(part.strip())) for part in value.split(","))
+    except ValueError as exc:
+        raise ValueError("DNS는 쉼표로 구분한 IP 주소여야 합니다.") from exc
 
 def _validate_wg_public_key(value: str) -> str:
     cleaned = value.strip()
@@ -202,6 +228,31 @@ class CreateNodeRequest(BaseModel):
     agent_url: str = Field(..., min_length=8, max_length=255)
     agent_secret: str = Field(..., min_length=8, max_length=255)
 
+    @field_validator("name", "region", "country_flag")
+    @classmethod
+    def _check_text(cls, v: str) -> str:
+        return _validate_single_line_text(v, "노드 정보")
+
+    @field_validator("endpoint")
+    @classmethod
+    def _check_endpoint(cls, v: str) -> str:
+        return validate_endpoint(v)
+
+    @field_validator("subnet")
+    @classmethod
+    def _check_subnet(cls, v: str) -> str:
+        return validate_ipv4_subnet(v)
+
+    @field_validator("server_ip")
+    @classmethod
+    def _check_server_ip(cls, v: str) -> str:
+        return validate_ipv4_address(v)
+
+    @field_validator("dns")
+    @classmethod
+    def _check_dns(cls, v: str) -> str:
+        return validate_dns_list(v)
+
 class AgentSyncPeerRequest(BaseModel):
     public_key: str
     assigned_ip: str
@@ -276,6 +327,38 @@ class NodeHeartbeatRequest(BaseModel):
     bandwidth_down_mbps: float = Field(default=0.0, ge=0.0, le=100000.0)
     packet_loss_pct: float = Field(default=0.0, ge=0.0, le=100.0)
     active_sessions: int = Field(default=0, ge=0)
+
+    @field_validator("name")
+    @classmethod
+    def _check_name(cls, v: str | None) -> str | None:
+        if v is None or not v.strip():
+            return None
+        return _validate_single_line_text(v, "노드 이름")
+
+    @field_validator("region", "country_flag")
+    @classmethod
+    def _check_text(cls, v: str) -> str:
+        return _validate_single_line_text(v, "노드 정보")
+
+    @field_validator("myst_identity")
+    @classmethod
+    def _check_myst_identity(cls, v: str) -> str:
+        return _validate_single_line_text(v, "노드 식별자") if v.strip() else ""
+
+    @field_validator("endpoint")
+    @classmethod
+    def _check_endpoint(cls, v: str) -> str:
+        return validate_endpoint(v)
+
+    @field_validator("subnet")
+    @classmethod
+    def _check_subnet(cls, v: str) -> str:
+        return validate_ipv4_subnet(v)
+
+    @field_validator("server_ip")
+    @classmethod
+    def _check_server_ip(cls, v: str) -> str:
+        return validate_ipv4_address(v)
 
     @field_validator("public_key")
     @classmethod

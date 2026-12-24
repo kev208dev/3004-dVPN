@@ -1,6 +1,7 @@
 """End-to-end tests for 3004-VPN FastAPI Control Plane."""
 from __future__ import annotations
 
+import base64
 import os
 import tempfile
 import unittest
@@ -286,6 +287,8 @@ class TestControlPlaneAPI(unittest.TestCase):
                     "name": "KR · P2P Home",
                     "region": "KR",
                     "myst_identity": "0x1111111111111111111111111111111111111111",
+                    "public_key": base64.b64encode(b"\x11" * 32).decode("ascii"),
+                    "endpoint": "203.0.113.10:51821",
                     "rtt_ms": 24.5,
                     "bandwidth_up_mbps": 95.0,
                     "bandwidth_down_mbps": 120.0,
@@ -320,6 +323,14 @@ class TestControlPlaneAPI(unittest.TestCase):
                 c.execute("UPDATE nodes SET last_heartbeat_at = last_heartbeat_at - 45 WHERE id = 'p2p-kr-home'")
             stale_ids = [n["id"] for n in client.get("/api/v1/nodes", headers=cons_hdr).json()]
             self.assertNotIn("p2p-kr-home", stale_ids)
+
+            # Billing requires the consumer to have connected to the provider's node
+            conn = client.post(
+                "/api/v1/connect",
+                headers=cons_hdr,
+                json={"node_id": "p2p-kr-home", "device_uid": "consumer-pc", "device_name": "Consumer PC"},
+            )
+            self.assertEqual(conn.status_code, 200)
 
             # 3. Atomic billing settlement: 100 MB (10 points at 10MB/pt) transferred consumer -> provider
             settle1 = client.post(
